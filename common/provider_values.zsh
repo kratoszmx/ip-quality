@@ -57,12 +57,14 @@ fi
 }
 
 # Decode curl's bounded body + newline + HTTP-code envelope. Callers still own
-# endpoints, credentials, acceptable success codes, and response schemas.
+# endpoints, credentials, acceptable success codes, and response schemas. A
+# non-2xx reply keeps its bounded body in [error_body] for callers that classify
+# a documented error (Shodan's 404, ipapi's 403); [body] stays success-only.
 provider_decode_http_response(){
 emulate -LR zsh
 typeset wire_response="$1" curl_exit="$2" http_code response_body
 typeset -gA provider_http_response
-provider_http_response=([status]=network_error [body]="" [http_code]="")
+provider_http_response=([status]=network_error [body]="" [http_code]="" [error_body]="")
 case "$curl_exit" in
 0) ;;
 28)provider_http_response[status]=timeout; return 1 ;;
@@ -77,6 +79,7 @@ response_body="${wire_response%$'\n'*}"
 provider_http_response[http_code]="$http_code"
 if (( 10#$http_code < 200 || 10#$http_code > 299 ));then
 provider_http_response[status]=$(provider_http_failure_status "$http_code" "$response_body")
+provider_http_response[error_body]="$response_body"
 return 1
 fi
 provider_http_response[status]=ok

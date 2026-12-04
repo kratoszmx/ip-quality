@@ -112,22 +112,20 @@ ipapi[credential_mode]=anonymous
 [[ -n "$api_key" ]]&&ipapi[credential_mode]=key
 typeset endpoint="https://api.ipapi.is/?q=$IP"
 [[ -n "$api_key" ]]&&endpoint="$endpoint&key=$api_key"
-typeset wire_response RESPONSE ipapi_curl_exit error_code
+typeset wire_response RESPONSE error_code
 if [[ -n "$api_key" ]];then
 wire_response=$(curl_with_secret_url "$endpoint" $CurlARG -sS -L -$1 -m 10 \
   --max-filesize 262144 --write-out $'\n%{http_code}' 2>/dev/null)
+provider_decode_http_response "$wire_response" "$?"
 else
-wire_response=$(curl -q $CurlARG -sS -L -$1 -m 10 -H 'origin: https://ipapi.is' \
-  --max-filesize 262144 --write-out $'\n%{http_code}' "$endpoint" 2>/dev/null)
+provider_http_get "$1" "$endpoint" 262144 -L -H 'origin: https://ipapi.is'
 fi
-ipapi_curl_exit=$?
-provider_decode_http_response "$wire_response" "$ipapi_curl_exit"
 ipapi[status]="${provider_http_response[status]}"
 # Classify only the provider's documented JSON error, never a generic 403/WAF
 # page or a transport failure. The key stays private and is not rotated.
-if [[ -n "$api_key" && "$ipapi_curl_exit" == 0 && "${provider_http_response[http_code]}" == 403 ]]&&
-   provider_json_is_object "${wire_response%$'\n'*}";then
-error_code=$(print -rn -- "${wire_response%$'\n'*}"|jq -r '.error_code // empty' 2>/dev/null)
+if [[ -n "$api_key" && "${provider_http_response[http_code]}" == 403 ]]&&
+   provider_json_is_object "${provider_http_response[error_body]}";then
+error_code=$(print -rn -- "${provider_http_response[error_body]}"|jq -r '.error_code // empty' 2>/dev/null)
 case "$error_code" in
 ERR_FORBIDDEN_NOT_ALLOWED)ipapi[status]=account_restricted ;;
 ERR_FORBIDDEN_INVALID_API_KEY)ipapi[status]=invalid_api_key ;;

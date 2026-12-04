@@ -42,6 +42,7 @@ class ProvidersTest < ReporterTestCase
   def test_ipinfo_and_ipregistry_keep_transport_and_schema_failures_without_old_values
     probe = <<~'ZSH'
       source "$1"
+      source "$3"
       eval "$2"
       typeset -A ipinfo ipregistry provider_credentials sinfo
       IP=198.51.100.23
@@ -58,7 +59,7 @@ class ProvidersTest < ReporterTestCase
       print -r -- "${ipinfo[status]}|${ipinfo[proxy]}"
     ZSH
     assert_equal "tls_error||timeout|\ninvalid_response|\n",
-      zsh!(probe, COMMON_PROVIDER_LIBRARY, reporter_functions("db_ipinfo", "db_ipregistry"))
+      zsh!(probe, COMMON_PROVIDER_LIBRARY, reporter_functions("db_ipinfo", "db_ipregistry"), COMMON_HTTP_LIBRARY)
   end
 
   def test_ping0_parser_accepts_exact_four_line_geo_and_rejects_challenge_html_or_another_ip
@@ -327,6 +328,30 @@ class ProvidersTest < ReporterTestCase
     end
     ["", "\e[31minjected", [], {}, 1].each do |crawler|
       refute zsh(probe, provider_library("ipapi"), JSON.generate(body.merge("is_crawler" => crawler)))[2].success?
+    end
+  end
+
+  # The widget leaves the transport family to curl; an IPv6 target drops the -i
+  # binding for that one request without changing the reporter's CurlARG.
+  def test_ipinfo_widget_request_keeps_the_interface_only_for_ipv4_targets
+    probe = <<~'ZSH'
+      source "$1"
+      calls="$2" CurlARG=' --interface fixture-interface'
+      show_progress(){ :; }
+      curl(){ print -r -- "${*//$'\n'/ }" >> "$calls"; print -rn -- $'{"data":{}}\n200'; }
+      for IP in 198.51.100.23 2001:db8::23;do db_ipinfo; done
+      print -r -- "after:$CurlARG"
+    ZSH
+    Dir.mktmpdir("ipquality-ipinfo-test-") do |dir|
+      calls = File.join(dir, "calls")
+      stdout = zsh!(probe, SCRIPT, calls)
+      ipv4, ipv6 = File.readlines(calls, chomp: true)
+      assert_includes ipv4, "--interface fixture-interface"
+      assert ipv4.end_with?("https://ipinfo.io/widget/demo/198.51.100.23"), ipv4
+      refute_includes ipv6, "--interface"
+      assert ipv6.end_with?("https://ipinfo.io/widget/demo/2001:db8::23"), ipv6
+      [ipv4, ipv6].each { |call| refute_match(/(\A| )-[46]( |\z)/, call) }
+      assert_equal "after: --interface fixture-interface", stdout.strip
     end
   end
 

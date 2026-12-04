@@ -49,19 +49,30 @@ class CommonTest < ReporterTestCase
       for failure in 28 35 60 7 0;do
         provider_decode_http_response $'{"ok":true}\n200' 0 || exit 1
         provider_decode_http_response $'{"misleading":true}\n200' "$failure"
-        print -r -- "${provider_http_response[status]}|${provider_http_response[body]}"
+        print -r -- "${provider_http_response[status]}|${provider_http_response[body]}|${provider_http_response[error_body]}"
       done
       for wire in $'{"ok":true}\n429' $'Sorry, you have been blocked by Cloudflare\n403' $'forbidden\n403' $'body\n000' 'missing envelope';do
         provider_decode_http_response "$wire" 0 && exit 2
-        print -r -- "${provider_http_response[status]}|${provider_http_response[body]}"
+        print -r -- "${provider_http_response[status]}|${provider_http_response[body]}|${provider_http_response[error_body]}"
+      done
+      # An empty FAMILY leaves the transport family to curl.
+      source "$2"
+      curl(){ [[ " $* " == *" -4 "* || " $* " == *" -6 "* ]]&&print -rn -- $'family\n200'||print -rn -- $'none\n200'; }
+      for family in "" 4 6;do
+        provider_http_get "$family" https://example.test/ 10 -L
+        print -r -- "get:${provider_http_response[body]}"
       done
       [[ -o KSH_ARRAYS && -o SH_WORD_SPLIT ]]
     ZSH
-    stdout, stderr, status = zsh(probe, COMMON_PROVIDER_LIBRARY)
+    stdout, stderr, status = zsh(probe, COMMON_PROVIDER_LIBRARY, COMMON_HTTP_LIBRARY)
     assert status.success?, stderr
     assert_empty stderr
-    assert_equal ["timeout|", "tls_error|", "tls_verification_failed|", "network_error|",
-      'ok|{"misleading":true}', "rate_limited|", "cloudflare_blocked|", "http_403|", "network_error|", "network_error|"], stdout.lines.map(&:strip)
+    # A failed reply keeps its body only as error_body; success and transport
+    # failures leave error_body empty.
+    assert_equal ["timeout||", "tls_error||", "tls_verification_failed||", "network_error||",
+      'ok|{"misleading":true}|', 'rate_limited||{"ok":true}',
+      "cloudflare_blocked||Sorry, you have been blocked by Cloudflare", "http_403||forbidden",
+      "network_error||body", "network_error||", "get:none", "get:family", "get:family"], stdout.lines.map(&:strip)
   end
 
   def test_json_fields_read_several_values_in_one_pass_without_shifting

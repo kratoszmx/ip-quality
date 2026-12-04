@@ -69,12 +69,11 @@ shodan[status]=not_applicable_family
 return 0
 fi
 show_progress "${sinfo[database]}Shodan InternetDB"
-local wire_response RESPONSE
-wire_response=$(curl -q $CurlARG -sS -L -4 -m 10 --max-filesize 262144 --write-out $'\n%{http_code}' "https://internetdb.shodan.io/$IP" 2>/dev/null)
-if ! provider_decode_http_response "$wire_response" "$?";then
+local RESPONSE
+if ! provider_http_get 4 "https://internetdb.shodan.io/$IP" 262144 -L;then
 shodan[status]="${provider_http_response[status]}"
 # An IP without a public record is HTTP 404 with a "No information available" body.
-[[ "${provider_http_response[http_code]}" == 404 ]]&&internetdb_parse_unavailability "${wire_response%$'\n'*}"&&
+[[ "${provider_http_response[http_code]}" == 404 ]]&&internetdb_parse_unavailability "${provider_http_response[error_body]}"&&
   shodan[status]="${internetdb_unavailable[status]}"
 return 0
 fi

@@ -35,7 +35,7 @@ respective MCP packages.
 | `provider_merge_boolean_signals SIGNAL...` | `true` if any signal is `true`; `false` only for a nonempty all-`false` list; otherwise empty (unknown) |
 | `provider_has_observation VALUE...` | Exit 0 if any value is not empty, `null` or `unknown` (case-insensitive); `false` counts |
 | `provider_http_failure_status CODE BODY` | `cloudflare_blocked` (403 block page), `rate_limited` (429), `http_NNN`, or `network_error`; never echoes the body |
-| `provider_decode_http_response WIRE CURL_EXIT` | Resets `provider_http_response` (`status`, `http_code`, `body`); exit 0 only for curl success plus a 2xx envelope. Curl 28/35/60 keep timeout/TLS/certificate statuses; failure clears the body |
+| `provider_decode_http_response WIRE CURL_EXIT` | Resets `provider_http_response` (`status`, `http_code`, `body`, `error_body`); exit 0 only for curl success plus a 2xx envelope. Curl 28/35/60 keep timeout/TLS/certificate statuses. `body` is set only on success; a non-2xx reply keeps its bounded body in `error_body` for callers that classify a documented error (Shodan 404 no-information, ipapi 403 key errors) |
 | `is_nonnegative_decimal VALUE`, `is_signed_decimal VALUE` | Exit 0 for a plain (signed) decimal string such as `0.25` or `-97.8`; no arithmetic |
 | `provider_json_fields JSON PROGRAM NAME...` | One `jq` pass over comma-separated scalar expressions; fills `provider_fields[NAME]` with `jq -r` spellings (`null` kept, NULs dropped); 1 with empty fields on a jq error or count mismatch |
 
@@ -56,7 +56,7 @@ and HTTP success, so an HTTP error with plausible data cannot become evidence.
 | --- | --- |
 | `curl_with_secret_url URL [CURL_ARG...]` | Sends the URL through curl's stdin configuration; forwards other arguments intact; keeps curl's output and exit status |
 | `curl_with_secret_header NAME VALUE URL [CURL_ARG...]` | Same, also sending one header through stdin |
-| `provider_http_get FAMILY URL MAX_BYTES [CURL_ARG...]` | One bounded 10 s GET over the reporter's `$CurlARG` interface, decoded into `provider_http_response`; exit 0 only for curl success plus a 2xx envelope. `CURL_ARG` adds public options (`-L`, headers, `--get --data-urlencode`) |
+| `provider_http_get FAMILY URL MAX_BYTES [CURL_ARG...]` | One bounded 10 s GET over the reporter's `$CurlARG` interface, decoded into `provider_http_response`; exit 0 only for curl success plus a 2xx envelope. An empty `FAMILY` adds no `-4`/`-6` (IPinfo's widget); a caller can shadow `CurlARG` with `local` for one request. `CURL_ARG` adds public options (`-L`, headers, `--get --data-urlencode`) |
 | `provider_fetch_public_json FAMILY URL [MAX_BYTES] [CURL_ARG...]` | `provider_http_get` with `-L`; sets `PROVIDER_RESPONSE_STATUS`/`BODY`, exit 0 only for a 2xx JSON object |
 | `http_route_is_proxied` | Exit 0 when an inherited proxy variable or the runner's `IPQUALITY_ISOLATED_EGRESS` is set (not the plain system route); used by the CLI, IPQS DNS choice and query-route fallback |
 

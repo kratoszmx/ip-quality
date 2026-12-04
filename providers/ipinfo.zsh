@@ -7,13 +7,12 @@
 db_ipinfo(){
 show_progress "${sinfo[database]}IPinfo"
 ipinfo=()
-typeset wire_response RESPONSE
-if [[ $IP == *:* ]];then
-wire_response=$(curl -q -Ls -m 10 --max-filesize 262144 --write-out $'\n%{http_code}' "https://ipinfo.io/widget/demo/$IP")
-else
-wire_response=$(curl -q $CurlARG -Ls -m 10 --max-filesize 262144 --write-out $'\n%{http_code}' "https://ipinfo.io/widget/demo/$IP")
-fi
-provider_decode_http_response "$wire_response" "$?"
+typeset RESPONSE
+# The widget looks up the target over either transport family. As upstream did,
+# an IPv6 target is looked up without the -i interface binding (local CurlARG
+# shadows it for provider_http_get only).
+[[ $IP == *:* ]]&&local CurlARG=""
+provider_http_get "" "https://ipinfo.io/widget/demo/$IP" 262144 -L
 ipinfo[status]="${provider_http_response[status]}"
 [[ "${ipinfo[status]}" == ok ]]||return 0
 RESPONSE="${provider_http_response[body]}"

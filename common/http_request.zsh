@@ -27,13 +27,14 @@ print -r -- "url = \"$endpoint\""
 
 # One bounded public GET (10 s) over the reporter's interface selection
 # ($CurlARG), decoded into provider_http_response; exit 0 only for curl success
-# plus a 2xx envelope. CURL_ARG adds public options such as -L or headers.
+# plus a 2xx envelope. An empty FAMILY leaves the transport family to curl.
+# CURL_ARG adds public options such as -L or headers.
 provider_http_get(){
 emulate -LR zsh
 setopt SH_WORD_SPLIT
 typeset address_family="$1" endpoint="$2" maximum_bytes="$3" wire_response
 shift 3
-wire_response=$(curl -q $CurlARG -sS -$address_family -m 10 \
+wire_response=$(curl -q $CurlARG -sS ${address_family:+-$address_family} -m 10 \
   --max-filesize "$maximum_bytes" --write-out $'\n%{http_code}' "$@" "$endpoint" 2>/dev/null)
 provider_decode_http_response "$wire_response" "$?"
 }
