@@ -13,54 +13,9 @@ print -r -- "${(l:72::#:)}"
 }
 show_basic(){
 print -r -- "${sbasic[title]}"
-if [[ -n ${maxmind[asn]} && ${maxmind[asn]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[asn]}${Font_Green}AS${maxmind[asn]}$Font_Suffix"
-print -r -- "$Font_Cyan${sbasic[org]}$Font_Green${maxmind[org]}$Font_Suffix"
-else
-print -r -- "$Font_Cyan${sbasic[asn]}${sbasic[noasn]}$Font_Suffix"
-fi
-if [[ ${maxmind[dms]} != "null" && ${maxmind[map]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[location]}$Font_Green${maxmind[dms]}$Font_Suffix"
-print -r -- "$Font_Cyan${sbasic[map]}$Font_U$Font_Green${maxmind[map]}$Font_Suffix"
-fi
-local city_info=""
-if [[ -n ${maxmind[sub]} && ${maxmind[sub]} != "null" ]];then
-city_info+="${maxmind[sub]}"
-fi
-if [[ -n ${maxmind[city]} && ${maxmind[city]} != "null" ]];then
-[[ -n $city_info ]]&&city_info+=", "
-city_info+="${maxmind[city]}"
-fi
-if [[ -n ${maxmind[post]} && ${maxmind[post]} != "null" ]];then
-[[ -n $city_info ]]&&city_info+=", "
-city_info+="${maxmind[post]}"
-fi
-if [[ -n $city_info ]];then
-print -r -- "$Font_Cyan${sbasic[city]}$Font_Green$city_info$Font_Suffix"
-fi
-if [[ -n ${maxmind[countrycode]} && ${maxmind[countrycode]} != "null" ]];then
-print -rn -- "$Font_Cyan${sbasic[country]}$Font_Green[${maxmind[countrycode]}]${maxmind[country]}$Font_Suffix"
-if [[ -n ${maxmind[continentcode]} && ${maxmind[continentcode]} != "null" ]];then
-print -r -- "$Font_Green, [${maxmind[continentcode]}]${maxmind[continent]}$Font_Suffix"
-else
-print
-fi
-elif [[ -n ${maxmind[continentcode]} && ${maxmind[continentcode]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[continent]}$Font_Green[${maxmind[continentcode]}]${maxmind[continent]}$Font_Suffix"
-fi
-if [[ -n ${maxmind[regcountrycode]} && ${maxmind[regcountrycode]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[regcountry]}$Font_Green[${maxmind[regcountrycode]}]${maxmind[regcountry]}$Font_Suffix"
-fi
-if [[ -n ${maxmind[timezone]} && ${maxmind[timezone]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[timezone]}$Font_Green${maxmind[timezone]}$Font_Suffix"
-fi
-if [[ -n ${maxmind[countrycode]} && ${maxmind[countrycode]} != "null" ]];then
-if [ "${maxmind[countrycode]}" == "${maxmind[regcountrycode]}" ];then
-print -r -- "$Font_Cyan${sbasic[type]}$Back_Green$Font_B$Font_White${sbasic[type0]}$Font_Suffix"
-else
-print -r -- "$Font_Cyan${sbasic[type]}$Back_Red$Font_B$Font_White${sbasic[type1]}$Font_Suffix"
-fi
-fi
+typeset continent=""
+[[ -n ${maxmind[continentcode]} && ${maxmind[continentcode]} != "null" ]]&&continent="[${maxmind[continentcode]}]${maxmind[continent]}"
+report_basic_lines maxmind "$continent"
 }
 show_basic_lite(){
 if [[ "${ipinfo[status]:-}" == disabled ]];then
@@ -68,54 +23,60 @@ if [[ "${ipinfo[status]:-}" == disabled ]];then
 return 0
 fi
 print -r -- "${sbasic[title_lite]}"
-if [[ -n ${ipinfo[asn]} && ${ipinfo[asn]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[asn]}${Font_Green}AS${ipinfo[asn]}$Font_Suffix"
-print -r -- "$Font_Cyan${sbasic[org]}$Font_Green${ipinfo[org]}$Font_Suffix"
+typeset continent=""
+[[ -n ${ipinfo[continent]} && ${ipinfo[continent]} != "null" ]]&&continent="${ipinfo[continent]}"
+report_basic_lines ipinfo "$continent"
+}
+# Basic-information lines from the associative array NAME (maxmind or ipinfo);
+# CONTINENT is that source's preformatted continent text. Empty or "null" values
+# are omitted.
+report_basic_lines(){
+typeset -A basic=("${(@kvP)${:-${1}[@]}}")
+typeset continent="$2" city_info="" part
+if [[ -n ${basic[asn]} && ${basic[asn]} != "null" ]];then
+print -r -- "$Font_Cyan${sbasic[asn]}${Font_Green}AS${basic[asn]}$Font_Suffix"
+print -r -- "$Font_Cyan${sbasic[org]}$Font_Green${basic[org]}$Font_Suffix"
 else
 print -r -- "$Font_Cyan${sbasic[asn]}${sbasic[noasn]}$Font_Suffix"
 fi
-if [[ -n "${ipinfo[dms]}" && -n "${ipinfo[map]}" && ${ipinfo[dms]} != "null" && ${ipinfo[map]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[location]}$Font_Green${ipinfo[dms]}$Font_Suffix"
-print -r -- "$Font_Cyan${sbasic[map]}$Font_U$Font_Green${ipinfo[map]}$Font_Suffix"
+if [[ -n ${basic[dms]} && -n ${basic[map]} && ${basic[dms]} != "null" && ${basic[map]} != "null" ]];then
+print -r -- "$Font_Cyan${sbasic[location]}$Font_Green${basic[dms]}$Font_Suffix"
+print -r -- "$Font_Cyan${sbasic[map]}$Font_U$Font_Green${basic[map]}$Font_Suffix"
 fi
-local city_info=""
-if [[ -n ${ipinfo[sub]} && ${ipinfo[sub]} != "null" ]];then
-city_info+="${ipinfo[sub]}"
-fi
-if [[ -n ${ipinfo[city]} && ${ipinfo[city]} != "null" ]];then
-[[ -n $city_info ]]&&city_info+=", "
-city_info+="${ipinfo[city]}"
-fi
-if [[ -n ${ipinfo[post]} && ${ipinfo[post]} != "null" ]];then
-[[ -n $city_info ]]&&city_info+=", "
-city_info+="${ipinfo[post]}"
-fi
+for part in "${basic[sub]}" "${basic[city]}" "${basic[post]}";do
+[[ -n $part && $part != "null" ]]&&city_info+="${city_info:+, }$part"
+done
 if [[ -n $city_info ]];then
 print -r -- "$Font_Cyan${sbasic[city]}$Font_Green$city_info$Font_Suffix"
 fi
-if [[ -n ${ipinfo[countrycode]} && ${ipinfo[countrycode]} != "null" ]];then
-print -rn -- "$Font_Cyan${sbasic[country]}$Font_Green[${ipinfo[countrycode]}]${ipinfo[country]}$Font_Suffix"
-if [[ -n ${ipinfo[continent]} && ${ipinfo[continent]} != "null" ]];then
-print -r -- "$Font_Green, ${ipinfo[continent]}$Font_Suffix"
+if [[ -n ${basic[countrycode]} && ${basic[countrycode]} != "null" ]];then
+print -rn -- "$Font_Cyan${sbasic[country]}$Font_Green[${basic[countrycode]}]${basic[country]}$Font_Suffix"
+if [[ -n $continent ]];then
+print -r -- "$Font_Green, $continent$Font_Suffix"
 else
 print
 fi
-elif [[ -n ${ipinfo[continent]} && ${ipinfo[continent]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[continent]}$Font_Green${ipinfo[continent]}$Font_Suffix"
+elif [[ -n $continent ]];then
+print -r -- "$Font_Cyan${sbasic[continent]}$Font_Green$continent$Font_Suffix"
 fi
-if [[ -n ${ipinfo[regcountrycode]} && ${ipinfo[regcountrycode]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[regcountry]}$Font_Green[${ipinfo[regcountrycode]}]${ipinfo[regcountry]}$Font_Suffix"
+if [[ -n ${basic[regcountrycode]} && ${basic[regcountrycode]} != "null" ]];then
+print -r -- "$Font_Cyan${sbasic[regcountry]}$Font_Green[${basic[regcountrycode]}]${basic[regcountry]}$Font_Suffix"
 fi
-if [[ -n ${ipinfo[timezone]} && ${ipinfo[timezone]} != "null" ]];then
-print -r -- "$Font_Cyan${sbasic[timezone]}$Font_Green${ipinfo[timezone]}$Font_Suffix"
+if [[ -n ${basic[timezone]} && ${basic[timezone]} != "null" ]];then
+print -r -- "$Font_Cyan${sbasic[timezone]}$Font_Green${basic[timezone]}$Font_Suffix"
 fi
-if [[ -n ${ipinfo[countrycode]} && ${ipinfo[countrycode]} != "null" ]];then
-if [ "${ipinfo[countrycode]}" == "${ipinfo[regcountrycode]}" ];then
-print -r -- "$Font_Cyan${sbasic[type]}$Back_Green$Font_B$Font_White${sbasic[type0]}$Font_Suffix"
-else
-print -r -- "$Font_Cyan${sbasic[type]}$Back_Red$Font_B$Font_White${sbasic[type1]}$Font_Suffix"
-fi
-fi
+case "$(report_ip_type_key "${basic[countrycode]}" "${basic[regcountrycode]}")" in
+type0)print -r -- "$Font_Cyan${sbasic[type]}$Back_Green$Font_B$Font_White${sbasic[type0]}$Font_Suffix" ;;
+type1)print -r -- "$Font_Cyan${sbasic[type]}$Back_Red$Font_B$Font_White${sbasic[type1]}$Font_Suffix"
+esac
+}
+# The sbasic label key for COUNTRY versus REGISTERED_COUNTRY: type0 (native,
+# geo-consistent) when they match, type1 (broadcast, geo-discrepant) when both
+# are known and differ. Returns 1 with no output when either is unknown, since a
+# missing registered country is no evidence of a discrepancy.
+report_ip_type_key(){
+[[ -n $1 && $1 != null && -n $2 && $2 != null ]]||return 1
+[[ $1 == $2 ]]&&print -rn -- type0||print -rn -- type1
 }
 show_mail(){
 print -r -- "${smail[title]}"

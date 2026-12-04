@@ -137,9 +137,7 @@ ipapi[primary_status]="${ipapi[status]}"
 ipapi[error_code]="$error_code"
 # One published anonymous lookup supplies context only. Never retry a quota
 # error or firewall 403, switch egress, or pass the denied key to this request.
-wire_response=$(curl -q $CurlARG -sS -$1 -m 10 -H 'origin: https://ipapi.is' \
-  --max-filesize 262144 --write-out $'\n%{http_code}' "https://api.ipapi.is/?q=$IP" 2>/dev/null)
-provider_decode_http_response "$wire_response" "$?"
+provider_http_get "$1" "https://api.ipapi.is/?q=$IP" 262144 -H 'origin: https://ipapi.is'
 ipapi[fallback_status]="${provider_http_response[status]}"
 [[ "${ipapi[fallback_status]}" == ok ]]||return 1
 RESPONSE="${provider_http_response[body]}"

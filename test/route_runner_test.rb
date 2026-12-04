@@ -30,7 +30,9 @@ class RouteRunnerTest < ReporterTestCase
       ["Available test routes:", "Direct IP reputation report", "Specific IP lookup",
        "3  Cached subscription: Fixture Remote", "Available inline leaves", "exact leaf: TargetLeaf",
        "one direct IPv4 fallback queries the same leaf IP", "both route outcomes remain visible",
-       "same provider also sees the system-route egress"].each { |text| assert_includes stdout, text }
+       "same provider also sees the system-route egress",
+       "TLS handshake failure (no HTTP request sent): egress discovery repeats its round after 5 s, at most twice; " \
+       "a failed source is retried once on the same leaf and IP after 5 s"].each { |text| assert_includes stdout, text }
       refute_match(/\d+ inline leaves/, stdout)
       assert_empty stderr
     end
@@ -492,18 +494,28 @@ class RouteRunnerTest < ReporterTestCase
     end
   end
 
+  # Both plans disclose the same-route TLS retry; only the direct plan discovers
+  # an egress, so only it discloses the repeated discovery round.
   def test_runner_plans_disclose_the_reporter_source_catalog
+    source_retry = "a failed source is retried once on the same route and target after 5 s"
     code, stdout, = run_route(["--sources", "dbip,ping0,ripestat"], stdin: "2\n8.8.8.8\n")
     assert_equal 0, code
     assert_includes stdout, "    DB-IP: not applicable to an explicit target"
     assert_includes stdout, "    Ping0: not applicable to an explicit target"
     assert_includes stdout, "    RIPEstat: routed prefix and origin ASN"
     refute_includes stdout, "IPQS:"
+    assert_includes stdout,
+      "  TLS handshake failure (no HTTP request sent): that source is retried once on the same route and target after 5 s\n" \
+      "  reputation sources:"
+    refute_includes stdout, "egress discovery repeats"
 
     code, stdout, = run_route(["--direct", "--sources", "independent"])
     assert_equal 0, code
     assert_includes stdout, "    DB-IP: visitor-egress demo; daily-limit errors get one same-route IPv4 public detail-page read in temporary hidden Chrome"
     refute_includes stdout, "Scamalytics"
+    assert_includes stdout,
+      "  TLS handshake failure (no HTTP request sent): egress discovery repeats its round after 5 s, at most twice; " \
+      "#{source_retry}\n  reputation sources:"
   end
 
   def test_printable_text_checks_bytes_encoding_and_control_characters

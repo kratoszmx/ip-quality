@@ -10,7 +10,7 @@ functions print without a trailing newline.
 | File | Production callers | Responsibility |
 | --- | --- | --- |
 | `common/provider_values.zsh` | Provider parsers/adapters (each imports it for standalone fixture runs) and `bin/ip-quality` | Validate/normalize provider values and HTTP envelopes, no source schemas |
-| `common/http_request.zsh` | Credential-bearing adapters, Check.Place/IPWHOIS/ipdata public reads, `providers/query_route.zsh`, `bin/ip-quality` | Secret URL/header options over curl stdin, bounded public JSON GETs and proxy-route detection |
+| `common/http_request.zsh` | Credential-bearing adapters, Check.Place/IPWHOIS/ipdata public reads, Scamalytics/IP2Location page fallbacks, ipapi anonymous fallback, Ping0, RIPEstat, `providers/query_route.zsh`, `bin/ip-quality` | Secret URL/header options over curl stdin, bounded public GETs (raw or JSON) and proxy-route detection |
 | `common/json_values.jq` | Check.Place/MaxMind, ipapi, Cloudflare, IPWHOIS, DB-IP, IP2Location, ipdata, Ipregistry, IPQS, AbuseIPDB, Shodan parsers | Nullable boolean and bounded text/integer predicates |
 | `common/terminal.zsh` | All provider adapters (progress), `report/`, `bin/ip-quality` | ANSI cleanup and stderr progress lines |
 | `common/location.zsh` | Check.Place/MaxMind and IPinfo adapters | Coordinate DMS text and Check.Place map links |
@@ -56,7 +56,8 @@ and HTTP success, so an HTTP error with plausible data cannot become evidence.
 | --- | --- |
 | `curl_with_secret_url URL [CURL_ARG...]` | Sends the URL through curl's stdin configuration; forwards other arguments intact; keeps curl's output and exit status |
 | `curl_with_secret_header NAME VALUE URL [CURL_ARG...]` | Same, also sending one header through stdin |
-| `provider_fetch_public_json FAMILY URL [MAX_BYTES] [CURL_ARG...]` | One bounded GET over the reporter's `$CurlARG` interface; sets `PROVIDER_RESPONSE_STATUS`/`BODY`, exit 0 only for a 2xx JSON object |
+| `provider_http_get FAMILY URL MAX_BYTES [CURL_ARG...]` | One bounded 10 s GET over the reporter's `$CurlARG` interface, decoded into `provider_http_response`; exit 0 only for curl success plus a 2xx envelope. `CURL_ARG` adds public options (`-L`, headers, `--get --data-urlencode`) |
+| `provider_fetch_public_json FAMILY URL [MAX_BYTES] [CURL_ARG...]` | `provider_http_get` with `-L`; sets `PROVIDER_RESPONSE_STATUS`/`BODY`, exit 0 only for a 2xx JSON object |
 | `http_route_is_proxied` | Exit 0 when an inherited proxy variable or the runner's `IPQUALITY_ISOLATED_EGRESS` is set (not the plain system route); used by the CLI, IPQS DNS choice and query-route fallback |
 
 Both put `-q` first to ignore user curl configuration. Callers validate the
@@ -116,7 +117,7 @@ These are reporter or provider policy and stay with their owners:
 | `providers/check_place.zsh` | `check_place_fetch_json` relay URL and in-memory block/429 pauses; `maxmind_response_is_valid` guards primary/English basic responses before IPinfo fallback |
 | `providers/<source>.zsh` | Each source's schema, endpoint, fallback and `db_*` adapter (for example Scamalytics page parsing, IPQS connection types) |
 | `report/` | Localized labels, table layout (`report/table.zsh`), `report_query_status`, `report_source_visible`, missing-value display |
-| `runner/` | Mihomo lifecycle, listener ownership and cleanup; `safe_snapshot.rb` (verified owner-controlled reads) and `text.rb` (printable metadata), used only by the runner |
+| `runner/` | Mihomo lifecycle, listener ownership and cleanup; `safe_snapshot.rb` (verified owner-controlled reads), `text.rb` (printable metadata) and `process_group.rb` (`ProcessGroup.terminate(pid, timeout)`: TERM the child's process group, wait, then KILL and reap; stops both the reporter and an isolated Mihomo), used only by the runner |
 
 A similar `jq` expression alone is not a shared schema contract.
 
@@ -159,8 +160,9 @@ owning MCP; provider-account module APIs are in
 
 `test/common_test.rb` tests the helpers directly. The decimal predicates are
 checked with the reporter's validators in `test/ip_quality_test.rb`;
-`provider_fetch_public_json`, `http_route_is_proxied` and `show_progress` are
-exercised through the Check.Place, query-route and source-selection suites.
+`provider_http_get`, `provider_fetch_public_json`, `http_route_is_proxied` and
+`show_progress` are exercised through the Check.Place, provider, query-route and
+source-selection suites.
 Report-only table layout is tested in `test/report_test.rb`, and the runner's
 snapshot/text helpers in `test/route_runner_test.rb`. Run `/bin/zsh -f scripts/test-offline`;
 [TESTING.md](TESTING.md) maps the other suites.

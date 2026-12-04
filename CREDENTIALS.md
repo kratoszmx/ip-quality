@@ -1,8 +1,10 @@
 # Private credential locations
 
 This index lists names, paths and formats only. Every file below is ignored by
-Git and kept owner-only; never paste its contents into a report, tool argument
-or log. Saved files prove neither a live login nor available quota.
+Git and kept owner-only. The code opens each file itself, so a key or password
+never has to travel through a report, tool argument or log, where `ps`, shell
+history or a shared report would expose it. Saved files prove neither a live
+login nor available quota.
 
 ## Reporter API keys
 
@@ -24,11 +26,12 @@ The global file is `${XDG_CONFIG_HOME:-$HOME/.config}/ipquality/credentials`,
 one `NAME=value` per line. These names are fields in that file, not reporter
 environment overrides (only the IPQS MCP also honours an `IPQS_API_KEY`
 environment variable; see [its guide](mcp/ipqs/AGENTS.md#api-experience)).
-Each file must be regular, readable, owned by the current user and mode `600`
-or stricter; links, group/other permission bits, unknown or duplicate names and
-unsafe key characters are rejected without executing the file
-(`providers/credentials.zsh`). Keys reach curl through standard-input
-configuration, never process arguments, Git configuration or reports.
+The loader accepts a file only when it is regular, readable, owned by the
+current user and mode `600` or stricter; links, group/other permission bits,
+unknown or duplicate names and unsafe key characters are rejected, and the file
+is parsed as data, never executed (`providers/credentials.zsh`). Keys reach
+curl through standard-input configuration rather than process arguments, Git
+configuration or reports.
 
 ## Account MCP files
 

@@ -28,11 +28,11 @@ print -rn -- "$response"|jq -L "${${(%):-%x}:A:h:h}/common" -e --arg expected "$
 ' >/dev/null 2>&1||return 1
 
 provider_json_fields "$response" '
-  ([.connection.type // empty] | if length == 0 then "" else .[0] end),
-  ([.company.type // empty] | if length == 0 then "" else .[0] end),
-  ([.location.country.code // empty] | if length == 0 then "" else .[0] end),
-  ([if .security.is_proxy == null then empty else .security.is_proxy end] | if length == 0 then "" else .[0] end),
-  ([if .security.is_vpn == null then empty else .security.is_vpn end] | if length == 0 then "" else .[0] end)' usage_type company_type country_code proxy vpn||return 1
+  (.connection.type // ""),
+  (.company.type // ""),
+  (.location.country.code // ""),
+  (if .security.is_proxy == null then "" else .security.is_proxy end),
+  (if .security.is_vpn == null then "" else .security.is_vpn end)' usage_type company_type country_code proxy vpn||return 1
 ipregistry_parsed+=("${(@kv)provider_fields[@]}")
 ipregistry_parsed[tor]=$(provider_merge_boolean_signals \
   "$(print -rn -- "$response"|jq -r 'if .security.is_tor == null then empty else .security.is_tor end')" \

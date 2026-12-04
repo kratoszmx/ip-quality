@@ -51,41 +51,42 @@ print -rn -- "$response"|jq -L "${${(%):-%x}:A:h:h}/common" -e --arg expected "$
 
 internetdb_parsed[status]="available"
 provider_json_fields "$response" '
-  ([.ports | map(tostring) | join(", ")] | if length == 0 then "" else .[0] end),
-  ([.ports | length] | if length == 0 then "" else .[0] end),
-  ([.vulns | length] | if length == 0 then "" else .[0] end),
-  ([.tags | join(", ")] | if length == 0 then "" else .[0] end),
-  ([.hostnames | length] | if length == 0 then "" else .[0] end)' ports port_count vulnerability_count tags hostname_count||return 1
+  (.ports | map(tostring) | join(", ")),
+  (.ports | length),
+  (.vulns | length),
+  (.tags | join(", ")),
+  (.hostnames | length)' ports port_count vulnerability_count tags hostname_count||return 1
 internetdb_parsed+=("${(@kv)provider_fields[@]}")
 return 0
 }
 
-db_shodan_internetdb(){
-internetdb=()
-internetdb[status]="unknown"
+db_shodan(){
+shodan=()
+shodan[status]="unknown"
+# InternetDB indexes IPv4 only; an IPv6 run sends no request.
 if [[ "$1" -ne 4 ]];then
-internetdb[status]="not supported for IPv6"
+shodan[status]=not_applicable_family
 return 0
 fi
 show_progress "${sinfo[database]}Shodan InternetDB"
 local wire_response RESPONSE
 wire_response=$(curl -q $CurlARG -sS -L -4 -m 10 --max-filesize 262144 --write-out $'\n%{http_code}' "https://internetdb.shodan.io/$IP" 2>/dev/null)
 if ! provider_decode_http_response "$wire_response" "$?";then
-internetdb[status]="${provider_http_response[status]}"
+shodan[status]="${provider_http_response[status]}"
 # An IP without a public record is HTTP 404 with a "No information available" body.
 [[ "${provider_http_response[http_code]}" == 404 ]]&&internetdb_parse_unavailability "${wire_response%$'\n'*}"&&
-  internetdb[status]="${internetdb_unavailable[status]}"
+  shodan[status]="${internetdb_unavailable[status]}"
 return 0
 fi
 RESPONSE="${provider_http_response[body]}"
 if internetdb_parse_response "$RESPONSE" "$IP";then
-internetdb[status]="${internetdb_parsed[status]}"
-internetdb[ports]="${internetdb_parsed[ports]}"
-internetdb[port_count]="${internetdb_parsed[port_count]}"
-internetdb[vulnerability_count]="${internetdb_parsed[vulnerability_count]}"
-internetdb[tags]="${internetdb_parsed[tags]}"
-internetdb[hostname_count]="${internetdb_parsed[hostname_count]}"
+shodan[status]="${internetdb_parsed[status]}"
+shodan[ports]="${internetdb_parsed[ports]}"
+shodan[port_count]="${internetdb_parsed[port_count]}"
+shodan[vulnerability_count]="${internetdb_parsed[vulnerability_count]}"
+shodan[tags]="${internetdb_parsed[tags]}"
+shodan[hostname_count]="${internetdb_parsed[hostname_count]}"
 elif internetdb_parse_unavailability "$RESPONSE";then
-internetdb[status]="${internetdb_unavailable[status]}"
+shodan[status]="${internetdb_unavailable[status]}"
 fi
 }

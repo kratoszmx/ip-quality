@@ -9,7 +9,7 @@ umask 077
 # Display widths and byte validation need UTF-8 whatever the caller locale is.
 export LC_ALL=en_US.UTF-8
 
-script_version="v2026-11-27-standalone.62"
+script_version="v2026-12-04-standalone.63"
 typeset SCRIPT_DIR="${0:A:h:h}"
 typeset REF_DIR="$SCRIPT_DIR/ref"
 typeset DNSBL_FILE="$REF_DIR/dnsbl.list"
@@ -71,7 +71,7 @@ typeset -A ipdata
 typeset -A ipqs
 typeset -A ping0
 typeset -A ripestat
-typeset -A internetdb
+typeset -A shodan
 typeset IPV4
 typeset IPV6
 typeset IPV4check=1
@@ -522,20 +522,18 @@ ipjson='{
 if scope_includes reputation;then
 basic_source=ipinfo
 transport_retry=()
-local source_id source_array
+local source_id
 for source_id in "${reputation_source_ids[@]}";do
-source_array="$source_id"
-[[ "$source_id" == shodan ]]&&source_array=internetdb
 # Clear all fields between families, including deselected providers.
-set -A "$source_array" status disabled risk_status disabled
+set -A "$source_id" status disabled risk_status disabled
 if reputation_source_selected "$source_id";then
-"${reputation_source_functions[$source_id]}" "$2"
+"db_$source_id" "$2"
 # Curl exit 35 (tls_error) means the TLS handshake failed before any HTTP
 # request, so the provider never saw the query and no quota was spent. A proxy
 # leaf that dropped for a moment would otherwise blank every later source; each
 # such source gets one more attempt on the same route and target after a short
 # pause. A source that already used its direct-IPv4 fallback had its second try.
-[[ "${(P)${:-${source_array}[status]}}" == tls_error && "${(P)${:-${source_array}[query_route]}:-}" != direct_fallback ]]&&
+[[ "${(P)${:-${source_id}[status]}}" == tls_error && "${(P)${:-${source_id}[query_route]}:-}" != direct_fallback ]]&&
   transport_retry+=("$source_id")
 fi
 done
@@ -543,10 +541,8 @@ if (( ${#transport_retry[@]} ));then
 show_progress "${#transport_retry[@]} source(s) failed the TLS handshake; retrying once"
 sleep 5
 for source_id in "${transport_retry[@]}";do
-source_array="$source_id"
-[[ "$source_id" == shodan ]]&&source_array=internetdb
-set -A "$source_array" status disabled risk_status disabled
-"${reputation_source_functions[$source_id]}" "$2"
+set -A "$source_id" status disabled risk_status disabled
+"db_$source_id" "$2"
 done
 fi
 fi

@@ -64,9 +64,9 @@ An explicitly requested manual-account handoff may instead use myutils
 that visible browser's remaining lifetime. The October 27 ipapi registration
 profile is listed in [CREDENTIALS.md](CREDENTIALS.md#account-mcp-files); its GUI
 process was closed after activation on October 28. Retaining a profile alone
-proves neither signup nor authentication. Keep myutils'
-`requireUserKeychainSession` protection enabled for any persistent-profile
-recovery. See the [saved-login audit](MCP.md#saved-login-protection).
+proves neither signup nor authentication. Persistent-profile recovery runs with
+myutils' `requireUserKeychainSession` protection, the guard that prevents the
+cookie loss described in the [saved-login audit](MCP.md#saved-login-protection).
 
 ## External weekly check
 

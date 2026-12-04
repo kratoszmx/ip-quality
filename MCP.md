@@ -13,9 +13,10 @@ one reviewed lockfile and the sibling `/Users/zmx/Projects/myutils` packages
 
 Offline checks are in [TESTING.md](TESTING.md); process and browser lifetime in
 [SERVICES.md](SERVICES.md); private file formats in [CREDENTIALS.md](CREDENTIALS.md).
-Account mutations (signup, key import, setting changes, 2FA enrollment) need
-explicit task intent; each tool also demands a literal confirmation argument
-(`confirm` for IPQS, `confirmation` for provider accounts).
+Account mutations (signup, key import, setting changes, 2FA enrollment) are
+separate tools, each taking a literal confirmation argument (`confirm` for
+IPQS, `confirmation` for provider accounts), so readiness and identity checks
+cannot change an account.
 
 Fresh dashboard reads share [myutils's account-read contract](/Users/zmx/Projects/myutils/docs/ACCOUNT_BROWSER_READS.md).
 This does not apply GET-only policy to login/2FA/confirmed writes. Private state
@@ -23,8 +24,7 @@ belongs to its provider, and cleanup warnings remain distinct from authenticatio
 
 ## Normal site verification
 
-There is no blanket prohibition on agent-assisted CAPTCHA handling. Browser
-login/setup flows prepare normal Cloudflare checkbox verification through
+Browser login/setup flows prepare normal Cloudflare checkbox verification through
 myutils's native input on the same owned page before deciding readiness. A
 single activation and bounded settling replace the old immediate stop. Completed
 verification response fields do not themselves establish account authentication;
@@ -107,9 +107,10 @@ Chrome profile outside macOS's GUI login session can discard its encrypted
 cookies when the login keychain is unavailable. The shared Chrome therefore
 starts only in the GUI (Aqua) session: myutils refuses the launch elsewhere with
 `CHROME_KEYCHAIN_SESSION_UNAVAILABLE`, which these MCPs report as
-`browser_unavailable`/`unavailable`, not as a logout. Do not disable that guard
-and never launch Chrome (or a Playwright persistent context) on the shared
-profile directly. DB-IP has no saved login. The former per-MCP profiles and
+`browser_unavailable`/`unavailable`, not as a logout. Every launch goes through
+myutils for that reason: a Chrome or Playwright persistent context started on
+the shared profile by other means skips the guard and can lose the same cookies.
+DB-IP has no saved login. The former per-MCP profiles and
 session files stay on disk untouched as rollback data; nothing reads them.
 Process details: [SERVICES.md](SERVICES.md#account-mcp-start-and-stop).
 
@@ -147,9 +148,10 @@ website through a browser is not account authentication.
   only this account's saved state through myutils, following the shared approach
   used by RedNote. Its account check now uses a fixed HTTP GetUser request.
   The missing VPN field stays unknown; no value is inferred from other flags.
-- Prove API usefulness before enrolling 2FA, save seeds and recovery codes
-  before activation, and keep one-submit receipts so timeouts never cause a
-  duplicate signup, token or enrollment.
+- The order that worked: prove the API is useful before enrolling 2FA, save
+  seeds and recovery codes before activation, and write a one-submit receipt
+  first, so a timeout leaves a record instead of a duplicate signup, token or
+  enrollment.
 
 ## Latest live account evidence
 
@@ -197,7 +199,11 @@ Dated observations, not availability guarantees; private receipts stay under
   short-lived token expired; it does not establish an invalid API key.
   `ipdata_verify_free_api` independently checks the reporter key. Opening
   https://dashboard.ipdata.co once in the shared Chrome lets its own web app
-  refresh or sign in; then repeat the check. Do not repeat signup.
+  refresh or sign in; then repeat the check. The account and key still exist,
+  so recovery needs no new signup.
 
-A past audit's authorization for recovery or 2FA is not a standing instruction;
-documentation and test work never repeats enrollment.
+The recovery and 2FA actions recorded above were each authorized for their dated
+task. Enrollment is a one-time account change: `enrollment-attempt.json` records
+the reserved submission, and `ipqs_enable_totp` refuses another attempt while
+that receipt exists ("inspect its result before repeating"). The offline
+suites and these documents use no live account.

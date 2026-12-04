@@ -111,7 +111,7 @@ provider_load_credentials(){
 emulate -LR zsh
 typeset credential_path="${1:-$(provider_default_credentials_file)}"
 typeset project_secrets_dir="${2:-}"
-typeset loaded_any=0
+typeset loaded_any=0 secret_file credential_name
 
 provider_credentials=()
 provider_credentials_status="absent"
@@ -127,34 +127,13 @@ if [[ -n "$project_secrets_dir" && ( -e "$project_secrets_dir" || -L "$project_s
 print -ru2 -- "ERROR: project provider secrets must be a directory, not a link: $project_secrets_dir"
 return 65
 }
-if [[ -e "$project_secrets_dir/ipregistry" || -L "$project_secrets_dir/ipregistry" ]];then
-provider_load_named_secret IPREGISTRY_API_KEY "$project_secrets_dir/ipregistry"||return $?
+for secret_file credential_name in ipregistry IPREGISTRY_API_KEY ipapi IPAPI_API_KEY ipdata IPDATA_API_KEY \
+  ipqs IPQS_API_KEY abuseipdb ABUSEIPDB_API_KEY cloudflare_token CLOUDFLARE_API_TOKEN \
+  cloudflare_account_id CLOUDFLARE_ACCOUNT_ID;do
+[[ -e "$project_secrets_dir/$secret_file" || -L "$project_secrets_dir/$secret_file" ]]||continue
+provider_load_named_secret "$credential_name" "$project_secrets_dir/$secret_file"||return $?
 loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/ipapi" || -L "$project_secrets_dir/ipapi" ]];then
-provider_load_named_secret IPAPI_API_KEY "$project_secrets_dir/ipapi"||return $?
-loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/ipdata" || -L "$project_secrets_dir/ipdata" ]];then
-provider_load_named_secret IPDATA_API_KEY "$project_secrets_dir/ipdata"||return $?
-loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/ipqs" || -L "$project_secrets_dir/ipqs" ]];then
-provider_load_named_secret IPQS_API_KEY "$project_secrets_dir/ipqs"||return $?
-loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/abuseipdb" || -L "$project_secrets_dir/abuseipdb" ]];then
-provider_load_named_secret ABUSEIPDB_API_KEY "$project_secrets_dir/abuseipdb"||return $?
-loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/cloudflare_token" || -L "$project_secrets_dir/cloudflare_token" ]];then
-provider_load_named_secret CLOUDFLARE_API_TOKEN "$project_secrets_dir/cloudflare_token"||return $?
-loaded_any=1
-fi
-if [[ -e "$project_secrets_dir/cloudflare_account_id" || -L "$project_secrets_dir/cloudflare_account_id" ]];then
-provider_load_named_secret CLOUDFLARE_ACCOUNT_ID "$project_secrets_dir/cloudflare_account_id"||return $?
-loaded_any=1
-fi
+done
 fi
 
 (( loaded_any == 1 ))&&provider_credentials_status="loaded"

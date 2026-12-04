@@ -44,11 +44,11 @@ print -rn -- "$response"|jq -L "${${(%):-%x}:A:h:h}/common" -e --arg expected "$
 ' >/dev/null 2>&1||return 1
 
 provider_json_fields "$response" '
-  ([if (.country_code|type) == "string" then .country_code else empty end] | if length == 0 then "" else .[0] end),
-  ([if (.connection|type) == "object" and .connection.asn != null then (.connection.asn|tostring) else empty end] | if length == 0 then "" else .[0] end),
-  ([if (.connection|type) == "object" then (.connection.org // empty) else empty end] | if length == 0 then "" else .[0] end),
-  ([if (.connection|type) == "object" then (.connection.isp // empty) else empty end] | if length == 0 then "" else .[0] end),
-  ([if (.timezone|type) == "object" then (.timezone.id // empty) else empty end] | if length == 0 then "" else .[0] end)' country_code asn organization isp timezone||return 1
+  (if (.country_code|type) == "string" then .country_code else "" end),
+  (if (.connection|type) == "object" and .connection.asn != null then (.connection.asn|tostring) else "" end),
+  (if (.connection|type) == "object" then (.connection.org // "") else "" end),
+  (if (.connection|type) == "object" then (.connection.isp // "") else "" end),
+  (if (.timezone|type) == "object" then (.timezone.id // "") else "" end)' country_code asn organization isp timezone||return 1
 ipwhois_parsed+=("${(@kv)provider_fields[@]}")
 ipwhois_parsed[risk_status]=not_provided
 typeset field

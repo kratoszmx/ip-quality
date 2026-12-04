@@ -48,12 +48,12 @@ cloudflare_parsed[status]="not_found"
 return 0
 fi
 provider_json_fields "$response" '
-  ([.result[0].ip // empty] | if length == 0 then "" else .[0] end),
-  ([.result[0].belongs_to_ref.country // empty] | if length == 0 then "" else .[0] end),
-  ([.result[0].belongs_to_ref.value | if type == "number" then "AS\(.)" else . // empty end] | if length == 0 then "" else .[0] end),
-  ([.result[0].belongs_to_ref.description // empty] | if length == 0 then "" else .[0] end),
-  ([.result[0].belongs_to_ref.type // empty] | if length == 0 then "" else .[0] end),
-  ([[.result[0].risk_types[]?.name // empty] | map(select(type == "string" and length > 0)) | join(", ")] | if length == 0 then "" else .[0] end)' ip country_code network organization infrastructure_type threat_categories||return 1
+  (.result[0].ip // ""),
+  (.result[0].belongs_to_ref.country // ""),
+  (.result[0].belongs_to_ref.value | if type == "number" then "AS\(.)" else . // "" end),
+  (.result[0].belongs_to_ref.description // ""),
+  (.result[0].belongs_to_ref.type // ""),
+  ([.result[0].risk_types[]?.name // empty] | map(select(type == "string" and length > 0)) | join(", "))' ip country_code network organization infrastructure_type threat_categories||return 1
 cloudflare_parsed+=("${(@kv)provider_fields[@]}")
 cloudflare_parsed[threat_categories_json]=$(print -rn -- "$response"|jq -c 'if (.result[0].risk_types | type) == "array" then [.result[0].risk_types[]?.name // empty] | map(select(type == "string" and length > 0)) else null end')
 return 0

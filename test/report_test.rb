@@ -9,24 +9,31 @@ class ReportTest < ReporterTestCase
     probe = <<~'ZSH'
       source "$1"
       source "$2"
-      YY="$3"
-      typeset -A stype sscore sfactor ipinfo ipregistry ipqs ipapi ip2location abuseipdb scamalytics ipdata dbip ipwhois
-      stype[title]=Types sscore[title]=Scores sfactor[title]=Factors
-      ipinfo[status]=invalid_response ipregistry[status]=not_configured
-      ipqs[status]=official_insufficient_credits ipqs[source]=official_api
-      ipapi[status]=tls_error ip2location[status]="$4" abuseipdb[status]=http_403
-      scamalytics[status]=cloudflare_blocked ipdata[status]="$5"
-      dbip[status]=daily_quota_exhausted ipwhois[status]=rate_limited
-      show_type
-      show_score
-      show_factor
+      shift 2
+      while (( $# ));do
+        (
+          YY="$1"
+          typeset -A stype sscore sfactor ipinfo ipregistry ipqs ipapi ip2location abuseipdb scamalytics ipdata dbip ipwhois
+          stype[title]=Types sscore[title]=Scores sfactor[title]=Factors
+          ipinfo[status]=invalid_response ipregistry[status]=not_configured
+          ipqs[status]=official_insufficient_credits ipqs[source]=official_api
+          ipapi[status]=tls_error ip2location[status]="$2" abuseipdb[status]=http_403
+          scamalytics[status]=cloudflare_blocked ipdata[status]="$3"
+          dbip[status]=daily_quota_exhausted ipwhois[status]=rate_limited
+          show_type
+          show_score
+          show_factor
+        )
+        print -r -- "@@case@@"
+        shift 3
+      done
     ZSH
     relay_states = [["timeout", "network_error"], ["skipped_relay_cloudflare_blocked", "skipped_relay_rate_limited"]]
-    %w[cn en].product(relay_states).each do |language, states|
+    cases = %w[cn en].product(relay_states)
+    outputs = zsh!(probe, REPUTATION_REPORT, TERMINAL_LIBRARY, *cases.flatten).split("@@case@@\n")
+    assert_equal cases.length, outputs.length
+    cases.zip(outputs).each do |(language, states), stdout|
       paused = states.first.start_with?("skipped_")
-      stdout, stderr, status = zsh(probe, REPUTATION_REPORT, TERMINAL_LIBRARY, language, *states)
-      assert status.success?, stderr
-      assert_empty stderr
       types, scores, factors = stdout.split(/Scores\n|Factors\n/)
       assert_includes scores, language == "cn" ? "公开示例/上游报日限额" : "public demo/upstream daily limit"
       assert_match(/\|\s+#{language == "cn" ? "限流" : "rate limit"}\s*(?:\||$)/, factors)
@@ -64,18 +71,21 @@ class ReportTest < ReporterTestCase
     probe = <<~'ZSH'
       source "$1"
       source "$2"
-      YY="$3"
       typeset -A stype sscore sfactor dbip ipapi
       stype[title]=Types sscore[title]=Scores sfactor[title]=Factors
       dbip[status]=ok dbip[source]=public_page dbip[risk]=low
       ipapi[status]=ok ipapi[risk_status]=account_restricted ipapi[mode]=anonymous
       ipapi[primary_status]=account_restricted
-      show_type
-      show_score
-      show_factor
+      for YY in cn en;do
+        show_type
+        show_score
+        show_factor
+        print -r -- "@@case@@"
+      done
     ZSH
-    %w[cn en].each do |language|
-      output = zsh!(probe, REPUTATION_REPORT, TERMINAL_LIBRARY, language)
+    outputs = zsh!(probe, REPUTATION_REPORT, TERMINAL_LIBRARY).split("@@case@@\n")
+    assert_equal 2, outputs.length
+    %w[cn en].zip(outputs).each do |language, output|
       assert_includes output, language == "cn" ? "网络备援/可用" : "network fallback/available"
       assert_includes output, language == "cn" ? "账户受限" : "account restricted"
       assert_includes output, "ipapi.is"
@@ -87,25 +97,29 @@ class ReportTest < ReporterTestCase
     end
   end
 
+  # Every failure keeps its own status in the ipapi.is factor column, with no
+  # values borrowed from another state; only a full keyed answer fills Proxy.
   def test_ipapi_factor_column_survives_anonymous_rate_limited_and_failed_queries
     probe = <<~'ZSH'
       source "$1"
       source "$2"
-      YY="$3"
-      typeset -A sfactor ipapi ipqs
-      sfactor[title]=Factors
-      ipqs[proxy]=false
-      ipapi[status]="$4" ipapi[mode]="$5" ipapi[credential_mode]="$6"
-      if [[ "${ipapi[status]}" == ok ]];then
-        if [[ "${ipapi[mode]}" == anonymous ]];then
-          ipapi[risk_status]=not_provided
-        else
-          ipapi[risk_status]=ok ipapi[proxy]=false
+      shift 2
+      while (( $# ));do
+        YY="$1"
+        typeset -A sfactor=([title]=Factors) ipqs=([proxy]=false) ipapi=([status]="$2" [mode]="$3" [credential_mode]="$4")
+        shift 4
+        if [[ "${ipapi[status]}" == ok ]];then
+          if [[ "${ipapi[mode]}" == anonymous ]];then
+            ipapi[risk_status]=not_provided
+          else
+            ipapi[risk_status]=ok ipapi[proxy]=false
+          fi
         fi
-      fi
-      show_factor
+        show_factor
+        print -r -- "@@case@@"
+      done
     ZSH
-    {
+    cases = {
       ["cn", "ok", "anonymous", "anonymous"] => "未提供风险",
       ["en", "ok", "anonymous", "anonymous"] => "risk not supplied",
       ["cn", "rate_limited", "", "key"] => "限流",
@@ -119,20 +133,70 @@ class ReportTest < ReporterTestCase
       ["en", "tls_verification_failed", "", "key"] => "TLS certificate rejected",
       ["cn", "ok", "full", "key"] => "可用",
       ["en", "ok", "full", "key"] => "available"
-    }.each do |args, expected|
-      stdout, stderr, status = zsh(probe, REPUTATION_REPORT, TERMINAL_LIBRARY, *args)
-      assert status.success?, stderr
-      assert_empty stderr
-      assert_match(/(?:参数|Field)\s+\|.*ipapi\.is.*IPQS/, stdout)
-      assert_match(/(?:查询状态|Status)\s+\|\s+#{Regexp.escape(expected)}\s+\|/, stdout)
+    }
+    outputs = zsh!(probe, REPUTATION_REPORT, TERMINAL_LIBRARY, *cases.keys.flatten).split("@@case@@\n")
+    assert_equal cases.length, outputs.length
+    cases.zip(outputs).each do |(args, expected), stdout|
+      assert_match(/(?:参数|Field)\s+\|.*ipapi\.is.*IPQS/, stdout, args.inspect)
+      assert_match(/(?:查询状态|Status)\s+\|\s+#{Regexp.escape(expected)}\s+\|/, stdout, args.inspect)
       refute_match(/^ipapi\.is[：:]/, stdout)
       assert_aligned_table(stdout)
       if args[2] == "full"
-        assert_match(/(?:代理|Proxy)\s+\|\s+(?:否|No)\s+\|/, stdout)
+        assert_match(/(?:代理|Proxy)\s+\|\s+(?:否|No)\s+\|/, stdout, args.inspect)
       else
-        assert_match(/(?:代理|Proxy)\s+\|\s+-\s+\|/, stdout)
+        assert_match(/(?:代理|Proxy)\s+\|\s+-\s+\|/, stdout, args.inspect)
       end
     end
+  end
+
+  # Each provider status has its own label in both languages; anything unmapped
+  # reads as a failure, never as available, and only `ok` is green.
+  def test_every_query_status_has_its_own_label_in_both_languages
+    labels = {
+      "ok" => %w[可用 available],
+      "upstream_insufficient_credits" => ["额度用完", "no credit"],
+      "official_insufficient_credits" => ["额度用完", "no credit"],
+      "rate_limited" => ["限流", "rate limit"],
+      "daily_quota_exhausted" => ["上游报日限额", "upstream daily limit"],
+      "account_restricted" => ["账户受限", "account restricted"],
+      "invalid_api_key" => ["密钥无效/停用", "invalid/disabled key"],
+      "skipped_relay_cloudflare_blocked" => ["中继封锁/暂停", "relay blocked/skipped"],
+      "skipped_relay_rate_limited" => ["中继限流/暂停", "relay limited/skipped"],
+      "not_provided" => ["未提供风险", "risk not supplied"],
+      "not_applicable_target" => ["不支持指定 IP", "explicit target unsupported"],
+      "ip_mismatch" => ["出口与目标不符", "egress/target mismatch"],
+      "not_applicable_family" => ["不支持此 IP 类型", "address family unsupported"],
+      "network_error" => ["连接失败", "connection failed"],
+      "timeout" => ["连接超时", "connection timed out"],
+      "tls_error" => ["TLS 握手失败", "TLS handshake failed"],
+      "tls_verification_failed" => ["TLS 证书验证失败", "TLS certificate rejected"],
+      "invalid_response" => ["响应格式异常", "invalid response"],
+      "http_403" => ["HTTP 403", "HTTP 403"],
+      "cloudflare_blocked" => ["Cloudflare 阻挡", "Cloudflare blocked"],
+      "not_configured" => ["未配置", "not set"],
+      "disabled" => ["未选择", "not selected"],
+      "http_500" => ["查询失败", "failed"],
+      "unknown" => ["查询失败", "failed"]
+    }
+    probe = <<~'ZSH'
+      source "$1"; shift
+      Font_Green='<green>' Font_Purple='<purple>' Font_Suffix='</>'
+      for YY in cn en;do
+        for query_state in "$@";do
+          print -r -- "$(report_query_status "$query_state")"
+          print -r -- "$(report_query_status "$query_state" direct_fallback)"
+        done
+      done
+    ZSH
+    lines = zsh!(probe, REPUTATION_REPORT, *labels.keys).lines(chomp: true)
+    expected = [0, 1].flat_map do |language|
+      fallback = language.zero? ? "网络备援/" : "network fallback/"
+      labels.flat_map do |state, names|
+        color = state == "ok" ? "<green>" : "<purple>"
+        ["#{color}#{names[language]}</>", "#{color}#{fallback}#{names[language]}</>"]
+      end
+    end
+    assert_equal expected, lines
   end
 
   def test_demo_risk_fields_are_visible_in_the_requested_sections_without_fake_scores
@@ -196,24 +260,24 @@ class ReportTest < ReporterTestCase
   end
 
   def test_cloudflare_is_in_basic_information_for_both_report_routes_and_languages
-    probe = reporter_functions("check_IP", "show_basic", "show_basic_lite") + <<~'ZSH'
+    probe = reporter_functions("check_IP", "show_basic", "show_basic_lite", "report_basic_lines") + <<~'ZSH'
       setopt KSH_ARRAYS
       source "$1"
       source "$2"
       source "$5"
       YY="$3"
       fixture_basic_source="$4" mode_json=0 mode_output=0
-      typeset -A sbasic stype sscore sfactor smail smailstatus maxmind ipinfo ip2location cloudflare dbip ipregistry scamalytics ipapi ipwhois abuseipdb ipdata ipqs ping0 ripestat internetdb
+      typeset -A sbasic stype sscore sfactor smail smailstatus maxmind ipinfo ip2location cloudflare dbip ipregistry scamalytics ipapi ipwhois abuseipdb ipdata ipqs ping0 ripestat shodan
       sbasic[title]='1. Basic Information (relay)' sbasic[title_lite]='1. Basic Information (fallback)'
       stype[title]='2. IP Type' sscore[title]='3. Risk Score' sfactor[title]='4. Risk Factors'
       scope_includes(){ [[ "$1" == reputation ]]; }
       for operation in show_head show_tail show_unavailable_sources \
-        db_maxmind_relay db_ipinfo db_ipregistry db_scamalytics db_ipapi db_ipwhois \
+        db_maxmind db_ipinfo db_ipregistry db_scamalytics db_ipapi db_ipwhois \
         db_dbip db_cloudflare db_abuseipdb db_ip2location db_ipdata db_ipqs db_ping0 \
-        db_ripestat db_shodan_internetdb;do
+        db_ripestat db_shodan;do
         functions[$operation]='return 0'
       done
-      db_maxmind_relay(){ basic_source="$fixture_basic_source"; maxmind[dms]=null; }
+      db_maxmind(){ basic_source="$fixture_basic_source"; maxmind[dms]=null; }
       db_ipinfo(){ ipinfo[status]=ok; ipinfo[dms]=null; }
       db_ip2location(){ ip2location[status]=ok; ip2location[susetype]=ISP; ip2location[score]=0; }
       db_dbip(){ dbip[status]=ok; dbip[risk_status]=ok; dbip[risk]=low; }
@@ -262,6 +326,42 @@ class ReportTest < ReporterTestCase
     end
   end
 
+  # Native when the country and registered country match, broadcast when both
+  # are known and differ, and no judgement at all when either is unknown.
+  def test_ip_type_needs_both_countries_in_the_terminal_and_json
+    probe = <<~'ZSH'
+      source "$1"
+      for YY in cn en;do
+        set_language
+        for pair in HK:HK HK:US HK: :HK;do
+          maxmind=([countrycode]="${pair%%:*}" [regcountrycode]="${pair#*:}")
+          line=$(clean_ansi "$(report_basic_lines maxmind "")"|grep -E "^(IP类型|IP Type)")
+          query_scope=reputation basic_source=maxmind IP=198.51.100.23 shead[time_raw]=2026-08-23T00:00:00Z
+          save_json
+          print -r -- "$YY $pair|${line##*:  }|$(print -r -- "$ipjson"|jq -r '.Info.Type // "null"')"
+        done
+      done
+    ZSH
+    rows = zsh!(probe, SCRIPT).lines(chomp: true).map { |row| row.split("|").map(&:strip) }
+    native = { "cn" => "原生IP", "en" => "Geo-consistent" }
+    broadcast = { "cn" => "广播IP", "en" => "Geo-discrepant" }
+    expected = %w[cn en].flat_map do |language|
+      [["#{language} HK:HK", native[language]], ["#{language} HK:US", broadcast[language]],
+       ["#{language} HK:", nil], ["#{language} :HK", nil]]
+    end
+    rows.zip(expected).each do |(key, line, json), (expected_key, label)|
+      assert_equal expected_key, key
+      if label
+        assert_includes line.to_s, label, key
+        assert_equal label, json, key
+      else
+        assert_empty line.to_s, key
+        assert_equal "null", json, key
+      end
+    end
+    assert_equal expected.size, rows.size
+  end
+
   def test_json_report_keeps_types_full_addresses_and_unknown_states
     probe = <<~'ZSH'
       source "$1"
@@ -284,7 +384,7 @@ class ReportTest < ReporterTestCase
         [infrastructure]=hosting_provider [threats]='Phishing, Malware' [threats_json]='["Phishing", "Malware"]')
       ping0=([status]=verified [match]=true [organization]="$special" [org]="$special")
       ripestat=([status]=ok [prefix]=198.51.100.0/24 [origins]=AS64500)
-      internetdb=([status]=ok [ports]='22, 443' [port_count]=2 [hostname_count]=1 [vulnerability_count]=1 [tags]='vpn, edge')
+      shodan=([status]=ok [ports]='22, 443' [port_count]=2 [hostname_count]=1 [vulnerability_count]=1 [tags]='vpn, edge')
       smail=([t]=2 [c]=1 [m]=0 [b]=1 [u]=0 [dnsbl_results]=$'dnsbl.example\tClean\nlisted.example\tBlacklisted')
       emit(){ save_json || exit 1; print -r -- "$ipjson" | jq -c .; }
       emit
@@ -367,7 +467,7 @@ class ReportTest < ReporterTestCase
       Font_Cyan='' Font_Suffix='' Font_B='' Font_Green='' Font_Red='' Font_Purple=''
       YY=cn
       typeset -A stype sscore sfactor sping0
-      typeset -A ipinfo ipregistry ipapi ip2location abuseipdb scamalytics ipqs ipdata ping0 ripestat internetdb
+      typeset -A ipinfo ipregistry ipapi ip2location abuseipdb scamalytics ipqs ipdata ping0 ripestat shodan
       stype[title]='二、IP类型属性'
       sscore[title]='三、风险评分'
       sfactor[title]='四、风险因子'
@@ -488,13 +588,13 @@ class ReportTest < ReporterTestCase
       setopt KSH_ARRAYS
       Font_B='' Font_Red='' Font_Green='' Font_Purple='' Font_Cyan='' Font_Suffix=''
       YY=cn
-      typeset -A ping0 ripestat internetdb sping0
+      typeset -A ping0 ripestat shodan sping0
       ping0[status]=verified ping0[match]=true ping0[location]='东京'
       ping0[asn]=AS64500 ping0[org]='Example Network'
       ripestat[status]=announced ripestat[prefix]='198.51.100.0/24' ripestat[origins]=AS64500
-      internetdb[status]=ok internetdb[ports]='22, 443' internetdb[port_count]=2
-      internetdb[hostname_count]=1
-      internetdb[vulnerability_count]=1 internetdb[tags]='vpn'
+      shodan[status]=ok shodan[ports]='22, 443' shodan[port_count]=2
+      shodan[hostname_count]=1
+      shodan[vulnerability_count]=1 shodan[tags]='vpn'
       source "$2"
       source "$1"
       show_network_context
@@ -508,7 +608,7 @@ class ReportTest < ReporterTestCase
     refute_includes stdout, "Cloudflare"
     refute_includes stdout, "IPWHOIS"
     assert_includes stdout, "Ping0：已核对"
-    assert_includes stdout, "RIPEstat：状态=announced | 前缀=198.51.100.0/24"
+    assert_includes stdout, "RIPEstat：状态=已宣告 | 前缀=198.51.100.0/24"
     assert_includes stdout, "Shodan：端口=22, 443"
     assert_includes stdout, "主机名数量=1"
     refute_includes stdout, "Ping0 官方公开观测"
@@ -521,7 +621,7 @@ class ReportTest < ReporterTestCase
       setopt KSH_ARRAYS
       Font_B='' Font_Red='' Font_Green='' Font_Purple='' Font_Cyan='' Font_Suffix=''
       YY=cn
-      typeset -A ipapi ipwhois cloudflare dbip ping0 ripestat internetdb sping0
+      typeset -A ipapi ipwhois cloudflare dbip ping0 ripestat shodan sping0
       dbip[status]=ok dbip[countrycode]=US dbip[city]='Example City'
       ipapi[mode]=anonymous ipapi[anonymous_asn]='AS64500 Example ISP'
       ipapi[anonymous_company]='Example ISP' ipapi[anonymous_country]='United States'
@@ -554,7 +654,7 @@ class ReportTest < ReporterTestCase
       setopt KSH_ARRAYS
       Font_Cyan='' Font_Suffix='' Font_B='' Font_Green='' Font_Red='' Font_Purple=''
       YY=cn
-      typeset -A maxmind ipinfo ipregistry ipapi ip2location abuseipdb scamalytics ipdata ipqs ping0 ripestat internetdb sping0 sscore
+      typeset -A maxmind ipinfo ipregistry ipapi ip2location abuseipdb scamalytics ipdata ipqs ping0 ripestat shodan sping0 sscore
       sscore[title]='三、风险评分'
       ipregistry[status]=not_configured
       ping0[status]=unknown
@@ -562,7 +662,7 @@ class ReportTest < ReporterTestCase
       ipqs[source]=check_place_relay
       maxmind[status]=cloudflare_blocked ip2location[status]=cloudflare_blocked
       abuseipdb[status]=cloudflare_blocked scamalytics[status]=cloudflare_blocked ipdata[status]=cloudflare_blocked
-      internetdb[status]=not_found
+      shodan[status]=not_found
       source "$2"
       source "$1"
       show_score
@@ -596,6 +696,47 @@ class ReportTest < ReporterTestCase
     refute_includes stdout, "状态：unknown"
     refute_includes stdout, "风险分数："
     assert_empty stderr
+  end
+
+  # The retry note sorts TLS-retried sources by their final status. Routing and
+  # exposure failures name their status in the unavailable-source line.
+  def test_transport_retry_note_and_routing_failures_read_in_both_languages
+    probe = <<~'ZSH'
+      source "$1"; shift
+      while (( $# ));do
+        YY="$1" retried="$2" ripe="$3" exposure="$4" ports="$5"
+        shift 5
+        set_language
+        transport_retry=(${=retried})
+        ipapi=([status]=tls_error)
+        ripestat=([status]="$ripe" [prefix]=198.51.100.0/24)
+        shodan=([status]="$exposure" [ports]="$ports")
+        clean_ansi "$(show_unavailable_sources)"
+        print -r -- "--"
+      done
+    ZSH
+    cases = [
+      [%w[cn ipapi\ ripestat\ shodan announced available 22], [
+        "首轮 TLS 握手失败的 3 个来源已在同一通路、同一目标重试一次：已回应 RIPEstat、Shodan InternetDB；仍连接失败 ipapi.is"]],
+      [%w[en ipapi\ ripestat\ shodan announced available 22], [
+        "3 source(s) whose first TLS handshake failed were retried once on the same route and target: " \
+        "answered RIPEstat, Shodan InternetDB; still failing ipapi.is"]],
+      [["en", "ripestat shodan", "tls_error", "timeout", ""], [
+        "2 source(s) whose first TLS handshake failed were retried once on the same route and target: " \
+        "answered none; still failing RIPEstat, Shodan InternetDB",
+        "RIPEstat (TLS handshake failed)", "Shodan InternetDB (connection timed out)"]],
+      [["cn", "ripestat", "tls_error", "not_found", ""], [
+        "首轮 TLS 握手失败的 1 个来源已在同一通路、同一目标重试一次：已回应 无；仍连接失败 RIPEstat", "RIPEstat (TLS 握手失败)"]],
+      [["en", "", "rate_limited", "network_error", ""], ["RIPEstat (rate limit)", "Shodan InternetDB (connection failed)"]]
+    ]
+    outputs = zsh!(probe, SCRIPT, *cases.flat_map(&:first)).split("--\n")
+    assert_equal cases.length, outputs.length
+    cases.zip(outputs).each do |(arguments, expected), output|
+      expected.each { |text| assert_includes output, text, arguments.inspect }
+      refute_match(/retried once|重试一次/, output) if arguments[1].empty?
+      refute_includes output, "Shodan InternetDB (" if arguments[3] == "not_found"
+      refute_includes output, "RIPEstat (" if arguments[2] == "announced"
+    end
   end
 
   def test_ipqs_failure_status_does_not_suppress_successful_provider_results

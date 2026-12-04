@@ -41,10 +41,7 @@ return 0
 fi
 local endpoint="https://ipv4.ping0.cc/geo"
 [[ "$1" -eq 6 ]]&&endpoint="https://ipv6.ping0.cc/geo"
-local wire_response request_exit_code
-wire_response=$(curl -q $CurlARG -sS -L -$1 -m 10 --max-filesize 4096 --write-out $'\n%{http_code}' "$endpoint" 2>/dev/null)
-request_exit_code=$?
-if ! provider_decode_http_response "$wire_response" "$request_exit_code";then
+if ! provider_http_get "$1" "$endpoint" 4096 -L;then
 ping0[status]="${provider_http_response[status]}"
 return 0
 fi

@@ -59,10 +59,10 @@ when a single JSON document is needed.
 | `mail-dnsbl` | `mail` and `dnsbl` together | Current system IPv4 route |
 | `full` | `reputation`, `mail`, and `dnsbl` | Explicit raw-reporter scope; SMTP and DNS use the system route |
 
-`reputation` is the default for both entrypoints. Media/AI unlock tests and the
-`Media` JSON section have been removed. `--scope media-ai` now reports an invalid
-scope before any network access. Mail and DNSBL remain opt-in because their
-many DNS/TCP probes add latency and cannot describe an HTTP-proxied leaf.
+`reputation` is the default for both entrypoints. There is no media/AI scope;
+`--scope media-ai` exits 64 as an unsupported scope before any network access.
+Mail and DNSBL are opt-in because their many DNS/TCP probes add latency and
+cannot describe an HTTP-proxied leaf.
 
 ## Fixed-IP lookups
 
@@ -94,7 +94,7 @@ have `disabled` status and no terminal column; selected failures remain visible
 and unknown. A failed source cannot relabel another platform's score as its own.
 Every source's fields reset between address families. Automatic public-egress
 discovery remains a separate step unless an explicit target was supplied; it
-no longer uses Check.Place, and is not limited by this reputation-source list.
+uses no Check.Place endpoint and is not limited by this reputation-source list.
 
 The default `--ipqs-dns auto` repairs the observed direct IPv4 IPQS hostname
 resolution failure automatically. Both official account and lookup requests use curl's
@@ -156,8 +156,12 @@ errors, HTTP responses and certificate failures are not retried here: a timeout
 or lost reply may already have reached the provider. A source that already used
 its direct-IPv4 fallback above has had its second attempt and is skipped.
 `ProviderStatus` and the source fields describe the retry; JSON
-`Query.TransportRetry` lists the retried source IDs, and the terminal prints
-which of them answered and which still failed.
+`Query.TransportRetry` lists the retried source IDs (an empty list when none
+was retried), and the terminal prints which of them answered and which still
+failed. Every plan discloses this retry and, when the egress is discovered
+rather than given, the repeated discovery round: the reporter's plan in two
+lines, the runner's direct and exact-leaf plans in one, and the specific-IP
+plan names only the source retry.
 
 Other sources keep their existing selected-route contracts. In particular,
 DB-IP's visitor/self demo and Ping0 observe the caller: changing their transport
@@ -251,7 +255,7 @@ On October 11, the current NodeQuality launcher still delegated to Check.Place.
 Other tools such as [howismyip's IP2Location adapter](https://github.com/superagents-lab/howismyip/blob/main/packages/core/src/providers/ip2location.ts)
 use provider website observations, while its AbuseIPDB adapter uses an owned
 official key. Those access patterns informed these independently implemented
-parsers. We do not copy inferred false flags or manufacture scores from booleans.
+parsers, which copy no inferred false flags and build no score from booleans.
 
 ## Interpretation rules
 
@@ -284,13 +288,25 @@ MaxMind basic data](providers/check_place.md), [ipapi.is](providers/ipapi.md),
   failures stay identifiable in JSON and the terminal unavailable-source summary.
   RIPEstat and Shodan keep the same transport and HTTP statuses instead of a
   bare unknown; Shodan HTTP 404 with its no-information detail is `not_found`.
-  RIPEstat validates prefix/ASN structure. Shodan validates the target IP and
-  bounded arrays. Ports must be integers from 1 through 65535, and text array
-  elements must be bounded strings without control characters; malformed values
-  are unavailable, not usable observations. Its documented no-information response means no public record,
-  not a clean reputation judgment. Arbitrary upstream error text is not echoed.
+  RIPEstat validates prefix/ASN structure; a valid prefix without origin ASNs is
+  `not_announced` (未宣告 / not announced), a routing observation shown in
+  section 5 rather than a failure. Shodan validates the target IP and bounded
+  arrays: ports are accepted only as integers from 1 through 65535 and text
+  array elements only as bounded
+  strings without control characters; anything else is unavailable, not a
+  usable observation. Its documented no-information response means no public
+  record, not a clean reputation judgment. Shodan is IPv4-only, so an IPv6 run
+  sends it no request; it reports `not_applicable_family` and the terminal
+  lists it as skipped for IPv6, not as a failed query. Arbitrary upstream error
+  text is not echoed.
+- The basic-information IP type compares the basic source's country with its
+  registered country: equal is 原生IP / geo-consistent, different is 广播IP /
+  geo-discrepant. When either is missing the terminal omits the line and JSON
+  `Info.Type` is null, because an unknown registered country is no evidence of
+  a discrepancy.
 - Terminal and saved reports show the full tested IPv4 or IPv6 address and any
-  validated RIPEstat prefix. Existing commands with `-f` produce the same output.
+  validated RIPEstat prefix. The retired `-f` (full IP) flag is still accepted
+  and changes nothing.
 
 ## Optional official credentials
 
@@ -315,8 +331,9 @@ NodeQuality are not implemented report sources. NodeQuality's disk, CPU, memory,
 and iperf sections are host benchmarks rather than IP reputation observations;
 they remain outside this reporter's scope. Historical research mentions are not
 report evidence; the old DB-IP scraper/paid-adapter removal and other exclusions are recorded in
-[UPSTREAM.md](UPSTREAM.md). A new source needs a named access contract,
-sanitized fixture, conservative parser, route boundary, and disclosure.
+[UPSTREAM.md](UPSTREAM.md). Each implemented source has a named access
+contract, sanitized fixture, conservative parser, route boundary and plan
+disclosure; adding one means supplying the same five pieces.
 
 ## Official references
 

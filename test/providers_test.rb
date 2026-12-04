@@ -127,50 +127,73 @@ class ProvidersTest < ReporterTestCase
       '{"status":"ok","data":{"prefix":"198.51.100.0/24","asns":["AS64500"]}}')[2].success?
   end
 
-# Transport and HTTP failures keep their own status instead of a bare unknown,
-# and Shodan answers an IP it has no record of with HTTP 404 plus a detail.
-def test_routing_and_exposure_adapters_keep_transport_and_http_failure_statuses
-  ripe = File.read(fixture_path("ripestat/network-info.json"))
-  shodan = File.read(fixture_path("shodan/internetdb.json"))
-  no_information = File.read(fixture_path("shodan/no-information.json"))
-  cases = [
-    ["db_ripestat", "#{ripe}\n200", 0, "announced|198.51.100.0/24"],
-    ["db_ripestat", "\n000", 35, "tls_error|"],
-    ["db_ripestat", "\n000", 28, "timeout|"],
-    ["db_ripestat", "{}\n429", 0, "rate_limited|"],
-    ["db_ripestat", "<html>challenge</html>\n200", 0, "unknown|"],
-    ["db_shodan_internetdb", "#{shodan}\n200", 0, "available|22, 443"],
-    ["db_shodan_internetdb", "\n000", 35, "tls_error|"],
-    ["db_shodan_internetdb", "#{no_information}\n404", 0, "not_found|"],
-    ["db_shodan_internetdb", "Not Found\n404", 0, "http_404|"],
-    ["db_shodan_internetdb", "{}\n503", 0, "http_503|"]
-  ]
-  probe = <<~'ZSH'
-    source "$1"
-    shift
-    IP=198.51.100.23
-    show_progress(){ :; }
-    curl(){ print -rn -- "$wire"; return "$curl_code"; }
-    while (( $# ));do
-      adapter="$1" wire="$2" curl_code="$3"
-      shift 3
-      "$adapter" 4
-      if [[ "$adapter" == db_ripestat ]];then
-        print -r -- "${ripestat[status]}|${ripestat[prefix]:-}"
-      else
-        print -r -- "${internetdb[status]}|${internetdb[ports]:-}"
-      fi
-    done
-    set_language
-    ripestat=([status]=tls_error) internetdb=([status]=timeout)
-    clean_ansi "$(show_unavailable_sources)"
-  ZSH
-  lines = zsh!(probe, SCRIPT, *cases.flat_map { |adapter, wire, code, _| [adapter, wire, code.to_s] }).lines(chomp: true)
-  assert_equal cases.map(&:last), lines.first(cases.size)
-  report = lines.drop(cases.size).join("\n")
-  assert_includes report, "RIPEstat (TLS 握手失败)"
-  assert_includes report, "Shodan InternetDB (连接超时)"
-end
+  # Transport and HTTP failures keep their own status instead of a bare unknown,
+  # and Shodan answers an IP it has no record of with HTTP 404 plus a detail.
+  # A prefix without origin ASNs is not_announced, a routing observation rather
+  # than a failure; Shodan InternetDB is IPv4-only, so IPv6 sends no request.
+  def test_routing_and_exposure_adapters_keep_transport_and_http_failure_statuses
+    ripe = File.read(fixture_path("ripestat/network-info.json"))
+    unannounced = JSON.generate(JSON.parse(ripe).tap { |body| body["data"]["asns"] = [] })
+    shodan = File.read(fixture_path("shodan/internetdb.json"))
+    no_information = File.read(fixture_path("shodan/no-information.json"))
+    cases = [
+      ["db_ripestat", 4, "#{ripe}\n200", 0, "announced|198.51.100.0/24"],
+      ["db_ripestat", 4, "#{unannounced}\n200", 0, "not_announced|198.51.100.0/24"],
+      ["db_ripestat", 4, "\n000", 35, "tls_error|"],
+      ["db_ripestat", 4, "\n000", 28, "timeout|"],
+      ["db_ripestat", 4, "{}\n429", 0, "rate_limited|"],
+      ["db_ripestat", 4, "<html>challenge</html>\n200", 0, "unknown|"],
+      ["db_shodan", 4, "#{shodan}\n200", 0, "available|22, 443"],
+      ["db_shodan", 4, "\n000", 35, "tls_error|"],
+      ["db_shodan", 4, "#{no_information}\n404", 0, "not_found|"],
+      ["db_shodan", 4, "Not Found\n404", 0, "http_404|"],
+      ["db_shodan", 4, "{}\n503", 0, "http_503|"],
+      ["db_shodan", 6, "#{shodan}\n200", 0, "not_applicable_family|"]
+    ]
+    calls = File.join(reporter_workspace, "calls")
+    probe = <<~'ZSH'
+      source "$1"
+      calls="$2"
+      shift 2
+      IP=198.51.100.23
+      show_progress(){ :; }
+      curl(){ print -r -- "$adapter" >> "$calls"; print -rn -- "$wire"; return "$curl_code"; }
+      while (( $# ));do
+        adapter="$1" family="$2" wire="$3" curl_code="$4"
+        shift 4
+        "$adapter" "$family"
+        if [[ "$adapter" == db_ripestat ]];then
+          print -r -- "${ripestat[status]}|${ripestat[prefix]:-}"
+        else
+          print -r -- "${shodan[status]}|${shodan[ports]:-}"
+        fi
+      done
+      print -r -- "@@case@@"
+      set_language
+      ripestat=([status]=tls_error) shodan=([status]=timeout)
+      clean_ansi "$(show_unavailable_sources)"
+      ripestat=([status]=not_announced [prefix]=198.51.100.0/24 [origins]='') shodan=([status]=not_found)
+      clean_ansi "$(show_network_context; show_unavailable_sources)"
+      print -r -- "@@case@@"
+      shodan=([status]=not_applicable_family)
+      for YY in cn en;do clean_ansi "$(show_network_context; show_unavailable_sources)";done
+    ZSH
+    arguments = cases.flat_map { |adapter, family, wire, code, _| [adapter, family.to_s, wire, code.to_s] }
+    statuses, report, skipped = zsh!(probe, SCRIPT, calls, *arguments).split("@@case@@\n")
+    assert_equal cases.map(&:last), statuses.lines(chomp: true)
+    # Every IPv4 case sent one request; the IPv6 Shodan case sent none.
+    assert_equal cases.map(&:first).first(cases.size - 1), File.readlines(calls, chomp: true)
+    assert_includes report, "RIPEstat (TLS 握手失败)"
+    assert_includes report, "Shodan InternetDB (连接超时)"
+    assert_includes report, "RIPEstat：状态=未宣告 | 前缀=198.51.100.0/24"
+    assert_includes report, "Shodan：无公开记录（不等于无风险）"
+    # Neither not_announced nor not_found joins the unavailable-source line.
+    assert_equal [1, 1], [report.scan("RIPEstat (").length, report.scan("Shodan InternetDB (").length], report
+    # An IPv6 run names Shodan as skipped, not as a failed query.
+    ["Shodan InternetDB（仅收录 IPv4，IPv6 时跳过）", "Shodan InternetDB (IPv4 only; skipped for IPv6)",
+     "RIPEstat: status=not announced | prefix=198.51.100.0/24"].each { |text| assert_includes skipped, text }
+    refute_match(/Shodan InternetDB \((?:failed|查询失败)/, skipped)
+  end
 
   def test_ripestat_validates_the_reported_prefix_without_changing_family_flags
     probe = <<~'ZSH'

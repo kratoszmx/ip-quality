@@ -1,6 +1,7 @@
 # Reporter-owned source selection. IDs are CLI/JSON policy, not provider scores.
 # providers/sources.tsv is the one catalog of IDs, labels, the independent preset
-# and plan disclosures; the Ruby runner reads the same file.
+# and plan disclosures; the Ruby runner reads the same file. Each source ID names
+# both its result array and its adapter, db_ID.
 typeset -ga reputation_source_ids=() reputation_independent_sources=()
 typeset -gA reputation_source_labels=() reputation_source_disclosures=() reputation_source_target_disclosures=()
 () {
@@ -17,13 +18,6 @@ reputation_source_target_disclosures[$id]="$target_disclosure"
 [[ "$independent" == yes ]]&&reputation_independent_sources+=("$id")
 done < "$1"
 } "${${(%):-%x}:A:h}/sources.tsv"
-typeset -gA reputation_source_functions=(
-  maxmind db_maxmind_relay ipinfo db_ipinfo ipregistry db_ipregistry
-  scamalytics db_scamalytics ipapi db_ipapi ipwhois db_ipwhois dbip db_dbip
-  cloudflare db_cloudflare abuseipdb db_abuseipdb ip2location db_ip2location
-  ipdata db_ipdata ipqs db_ipqs ping0 db_ping0 ripestat db_ripestat
-  shodan db_shodan_internetdb
-)
 typeset -ga selected_reputation_sources=("${reputation_source_ids[@]}")
 typeset -g source_selection=all
 
@@ -54,7 +48,7 @@ return 64
 fi
 selected=("${(@s:,:)choice}")
 for source_id in "${selected[@]}";do
-if [[ -z "${reputation_source_functions[$source_id]:-}" ]];then
+if (( ! ${reputation_source_ids[(Ie)$source_id]} ));then
 print -ru2 -- "ERROR: unknown source ID; allowed: ${(j:,:)reputation_source_ids}"
 return 64
 fi

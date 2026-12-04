@@ -142,6 +142,17 @@ en:official)print -rn -- "official API"
 esac
 }
 
+# Source kind for report_type_source/report_score_source_status from a
+# provider's source field.
+report_source_kind(){
+case "$1" in
+official_api|official_free_api)print -rn -- official ;;
+public_demo)print -rn -- demo ;;
+public_page)print -rn -- page ;;
+*)print -rn -- relay
+esac
+}
+
 report_score_source_status(){
 typeset source_kind="$1" query_state="$2"
 typeset source_label
@@ -193,6 +204,8 @@ cn:not_provided)state_label="未提供风险"
 ;;
 cn:not_applicable_target)state_label="不支持指定 IP"
 ;;
+cn:not_applicable_family)state_label="不支持此 IP 类型"
+;;
 cn:ip_mismatch)state_label="出口与目标不符"
 ;;
 cn:network_error)state_label="连接失败"
@@ -234,6 +247,8 @@ en:skipped_relay_rate_limited)state_label="relay limited/skipped"
 en:not_provided)state_label="risk not supplied"
 ;;
 en:not_applicable_target)state_label="explicit target unsupported"
+;;
+en:not_applicable_family)state_label="address family unsupported"
 ;;
 en:ip_mismatch)state_label="egress/target mismatch"
 ;;
@@ -305,11 +320,7 @@ fi
 if report_source_visible "${ipqs[status]:-}" "${ipqs[susetype]}";then
 headers+=("${Font_B}${Font_Cyan}IPQS$Font_Suffix")
 statuses+=("$(report_query_status "${ipqs[status]:-ok}" "${ipqs[query_route]:-}")")
-if [[ "${ipqs[source]}" == "official_api" ]];then
-sources+=("$(report_type_source official)")
-else
-sources+=("$(report_type_source relay)")
-fi
+sources+=("$(report_type_source "$(report_source_kind "${ipqs[source]:-}")")")
 usages+=("${ipqs[susetype]}")
 companies+=("")
 fi
@@ -323,18 +334,14 @@ fi
 if report_source_visible "${ip2location[status]:-}" "${ip2location[susetype]}" "${ip2location[scomtype]}";then
 headers+=("${Font_B}${Font_Cyan}IP2Location$Font_Suffix")
 statuses+=("$(report_query_status "${ip2location[status]:-ok}")")
-typeset ip2location_source_kind=relay
-[[ "${ip2location[source]:-}" == public_demo ]]&&ip2location_source_kind=demo
-sources+=("$(report_type_source "$ip2location_source_kind")")
+sources+=("$(report_type_source "$(report_source_kind "${ip2location[source]:-}")")")
 usages+=("${ip2location[susetype]}")
 companies+=("${ip2location[scomtype]}")
 fi
 if report_source_visible "${abuseipdb[status]:-}" "${abuseipdb[susetype]}";then
 headers+=("${Font_B}${Font_Cyan}AbuseIPDB$Font_Suffix")
 statuses+=("$(report_query_status "${abuseipdb[status]:-ok}")")
-typeset abuse_source_kind=relay
-[[ "${abuseipdb[source]:-}" == official_api ]]&&abuse_source_kind=official
-sources+=("$(report_type_source "$abuse_source_kind")")
+sources+=("$(report_type_source "$(report_source_kind "${abuseipdb[source]:-}")")")
 usages+=("${abuseipdb[susetype]}")
 companies+=("")
 fi
@@ -401,16 +408,12 @@ typeset -a headers scores risks scales source_statuses
 if report_source_visible "${ip2location[status]:-}" "${ip2location[score]}" "${ip2location[risk]}";then
 headers+=("${Font_B}${Font_Cyan}IP2Location$Font_Suffix")
 scores+=("${ip2location[score]}") risks+=("${ip2location[risk]}") scales+=("0-99 potential")
-typeset ip2location_source_kind=relay
-[[ "${ip2location[source]:-}" == public_demo ]]&&ip2location_source_kind=demo
-source_statuses+=("$(report_score_source_status "$ip2location_source_kind" "${ip2location[status]:-ok}")")
+source_statuses+=("$(report_score_source_status "$(report_source_kind "${ip2location[source]:-}")" "${ip2location[status]:-ok}")")
 fi
 if report_source_visible "${scamalytics[status]:-}" "${scamalytics[score]}" "${scamalytics[risk]}";then
 headers+=("${Font_B}${Font_Cyan}Scamalytics$Font_Suffix")
 scores+=("${scamalytics[score]}") risks+=("${scamalytics[risk]}") scales+=("0-100 fraud")
-typeset scamalytics_source_kind=relay
-[[ "${scamalytics[source]:-}" == public_demo ]]&&scamalytics_source_kind=demo
-source_statuses+=("$(report_score_source_status "$scamalytics_source_kind" "${scamalytics[status]:-ok}")")
+source_statuses+=("$(report_score_source_status "$(report_source_kind "${scamalytics[source]:-}")" "${scamalytics[status]:-ok}")")
 fi
 if report_source_visible "${ipapi[status]:-}" "${ipapi[score]}" "${ipapi[risk]}";then
 headers+=("${Font_B}${Font_Cyan}ipapi.is$Font_Suffix")
@@ -420,17 +423,13 @@ fi
 if report_source_visible "${abuseipdb[status]:-}" "${abuseipdb[score]}" "${abuseipdb[risk]}";then
 headers+=("${Font_B}${Font_Cyan}AbuseIPDB$Font_Suffix")
 scores+=("${abuseipdb[score]}") risks+=("${abuseipdb[risk]}") scales+=("0-100 confidence")
-typeset abuse_source_kind=relay
-[[ "${abuseipdb[source]:-}" == official_api ]]&&abuse_source_kind=official
-source_statuses+=("$(report_score_source_status "$abuse_source_kind" "${abuseipdb[status]:-ok}")")
+source_statuses+=("$(report_score_source_status "$(report_source_kind "${abuseipdb[source]:-}")" "${abuseipdb[status]:-ok}")")
 fi
 if report_source_visible "${ipqs[status]:-}" "${ipqs[score]}" "${ipqs[risk]}" "${ipqs[source]}";then
 headers+=("${Font_B}${Font_Cyan}IPQS$Font_Suffix")
 scores+=("${ipqs[score]}") risks+=("${ipqs[risk]}") scales+=("0-100 fraud")
-typeset ipqs_source_kind="relay"
-if [[ "${ipqs[source]}" == "official_api" || "${ipqs[status]}" == official_* ]];then
-ipqs_source_kind="official"
-fi
+typeset ipqs_source_kind=$(report_source_kind "${ipqs[source]:-}")
+[[ "${ipqs[status]}" == official_* ]]&&ipqs_source_kind=official
 typeset ipqs_query_status="${ipqs[status]:-unknown}"
 if report_any_known "${ipqs[score]}" "${ipqs[risk]}" && [[ "$ipqs_query_status" == "unknown" ]];then
 ipqs_query_status="ok"
@@ -440,9 +439,7 @@ fi
 if report_source_visible "${dbip[status]:-}";then
 headers+=("${Font_B}${Font_Cyan}DB-IP$Font_Suffix")
 scores+=("") risks+=("${dbip[risk]}") scales+=("low/medium/high")
-typeset dbip_source_kind=demo
-[[ "${dbip[source]:-}" == public_page ]]&&dbip_source_kind=page
-source_statuses+=("$(report_score_source_status "$dbip_source_kind" "${dbip[risk_status]:-${dbip[status]}}")")
+source_statuses+=("$(report_score_source_status "$(report_source_kind "${dbip[source]:-public_demo}")" "${dbip[risk_status]:-${dbip[status]}}")")
 fi
 (( ${#headers[@]} )) || return 0
 print -r -- "$Font_B${sscore[title]}$Font_Suffix"
@@ -494,14 +491,12 @@ tors+=("${provider[tor]:-}") servers+=("${provider[server]:-}") abusers+=("${pro
 
 show_factor(){
 typeset -a headers countries proxies vpns tors servers abusers robots statuses
-typeset ipdata_source_kind=relay
-[[ "${ipdata[source]:-}" == official_api || "${ipdata[source]:-}" == official_free_api ]]&&ipdata_source_kind=official
 report_factor_column ip2location IP2Location "$(report_query_status "${ip2location[status]:-ok}")"
 report_factor_column ipapi ipapi.is "$(report_query_status "${ipapi[risk_status]:-${ipapi[status]:-ok}}")"
 report_factor_column ipregistry Ipregistry "$(report_query_status "${ipregistry[status]:-ok}")"
 report_factor_column ipqs IPQS "$(report_query_status "${ipqs[status]:-ok}" "${ipqs[query_route]:-}")"
 report_factor_column scamalytics Scamalytics "$(report_query_status "${scamalytics[status]:-ok}")"
-report_factor_column ipdata ipdata "$(report_score_source_status "$ipdata_source_kind" "${ipdata[risk_status]:-${ipdata[status]:-ok}}")"
+report_factor_column ipdata ipdata "$(report_score_source_status "$(report_source_kind "${ipdata[source]:-}")" "${ipdata[risk_status]:-${ipdata[status]:-ok}}")"
 report_factor_column ipinfo IPinfo "$(report_query_status "${ipinfo[status]:-ok}")"
 report_factor_column ipwhois IPWHOIS "$(report_query_status "${ipwhois[risk_status]:-${ipwhois[status]}}")"
 (( ${#headers[@]} ))||return 0
@@ -558,20 +553,26 @@ fi
 fi
 
 if [[ "${ripestat[status]}" == (announced|not_announced) ]];then
+typeset routing_state
+case "$YY:${ripestat[status]}" in
+cn:announced)routing_state="已宣告" ;;
+cn:not_announced)routing_state="未宣告" ;;
+*)routing_state="${ripestat[status]//_/ }"
+esac
 if [[ "$YY" == "cn" ]];then
-observations+=("${Font_Cyan}RIPEstat：${Font_Suffix}状态=$(report_neutral_or_dash "${ripestat[status]}") | 前缀=$(report_neutral_or_dash "${ripestat[prefix]}") | 起源=$(report_neutral_or_dash "${ripestat[origins]}")")
+observations+=("${Font_Cyan}RIPEstat：${Font_Suffix}状态=$(report_neutral_or_dash "$routing_state") | 前缀=$(report_neutral_or_dash "${ripestat[prefix]}") | 起源=$(report_neutral_or_dash "${ripestat[origins]}")")
 else
-observations+=("${Font_Cyan}RIPEstat: ${Font_Suffix}status=$(report_neutral_or_dash "${ripestat[status]}") | prefix=$(report_neutral_or_dash "${ripestat[prefix]}") | origin=$(report_neutral_or_dash "${ripestat[origins]}")")
+observations+=("${Font_Cyan}RIPEstat: ${Font_Suffix}status=$(report_neutral_or_dash "$routing_state") | prefix=$(report_neutral_or_dash "${ripestat[prefix]}") | origin=$(report_neutral_or_dash "${ripestat[origins]}")")
 fi
 fi
 
-if report_any_known "${internetdb[ports]}" "${internetdb[port_count]}" "${internetdb[hostname_count]}" "${internetdb[vulnerability_count]}" "${internetdb[tags]}";then
+if report_any_known "${shodan[ports]}" "${shodan[port_count]}" "${shodan[hostname_count]}" "${shodan[vulnerability_count]}" "${shodan[tags]}";then
 if [[ "$YY" == "cn" ]];then
-observations+=("${Font_Cyan}Shodan：${Font_Suffix}端口=$(report_neutral_or_dash "${internetdb[ports]}")（数量 $(report_neutral_or_dash "${internetdb[port_count]}")） | 主机名数量=$(report_neutral_or_dash "${internetdb[hostname_count]}") | 已知漏洞=$(report_neutral_or_dash "${internetdb[vulnerability_count]}") | 标签=$(report_neutral_or_dash "${internetdb[tags]}")")
+observations+=("${Font_Cyan}Shodan：${Font_Suffix}端口=$(report_neutral_or_dash "${shodan[ports]}")（数量 $(report_neutral_or_dash "${shodan[port_count]}")） | 主机名数量=$(report_neutral_or_dash "${shodan[hostname_count]}") | 已知漏洞=$(report_neutral_or_dash "${shodan[vulnerability_count]}") | 标签=$(report_neutral_or_dash "${shodan[tags]}")")
 else
-observations+=("${Font_Cyan}Shodan: ${Font_Suffix}ports=$(report_neutral_or_dash "${internetdb[ports]}") (count $(report_neutral_or_dash "${internetdb[port_count]}")) | hostnames=$(report_neutral_or_dash "${internetdb[hostname_count]}") | known vulnerabilities=$(report_neutral_or_dash "${internetdb[vulnerability_count]}") | tags=$(report_neutral_or_dash "${internetdb[tags]}")")
+observations+=("${Font_Cyan}Shodan: ${Font_Suffix}ports=$(report_neutral_or_dash "${shodan[ports]}") (count $(report_neutral_or_dash "${shodan[port_count]}")) | hostnames=$(report_neutral_or_dash "${shodan[hostname_count]}") | known vulnerabilities=$(report_neutral_or_dash "${shodan[vulnerability_count]}") | tags=$(report_neutral_or_dash "${shodan[tags]}")")
 fi
-elif [[ "${internetdb[status]}" == "not_found" ]];then
+elif [[ "${shodan[status]}" == "not_found" ]];then
 if [[ "$YY" == "cn" ]];then
 observations+=("${Font_Cyan}Shodan：${Font_Purple}无公开记录（不等于无风险）${Font_Suffix}")
 else
@@ -591,18 +592,22 @@ print -r -- "$observation"
 done
 }
 
+# Sort a source without usable data by "SOURCE:STATUS" into show_unavailable_sources'
+# arrays (dynamic scope): relay blocks and 403s are grouped under LABEL; any
+# other selected failure is listed as MISSING_LABEL (default LABEL).
+report_relay_gap(){
+case "$2" in
+*:disabled) ;;
+check_place_relay:cloudflare_blocked)relay_cloudflare_blocked+=("$1") ;;
+check_place_relay:http_403)relay_http_403+=("$1") ;;
+*)missing+=("${3:-$1}")
+esac
+}
+
 show_unavailable_sources(){
 typeset -a missing relay_cloudflare_blocked relay_http_403
-if ! report_any_known "${maxmind[asn]}" "${maxmind[countrycode]}" "${maxmind[city]}";then
-case "${maxmind[status]}" in
-disabled) ;;
-cloudflare_blocked)relay_cloudflare_blocked+=("MaxMind")
-;;
-http_403)relay_http_403+=("MaxMind")
-;;
-*)missing+=("Check.Place/MaxMind")
-esac
-fi
+report_any_known "${maxmind[asn]}" "${maxmind[countrycode]}" "${maxmind[city]}"||
+  report_relay_gap MaxMind "check_place_relay:${maxmind[status]}" Check.Place/MaxMind
 [[ "${ipinfo[status]}" == disabled ]]||report_any_known "${ipinfo[susetype]}" "${ipinfo[scomtype]}" "${ipinfo[countrycode]}" "${ipinfo[proxy]}" "${ipinfo[vpn]}" "${ipinfo[tor]}" "${ipinfo[server]}"||missing+=("IPinfo")
 if [[ "${ipregistry[status]}" != "not_configured" && "${ipregistry[status]}" != disabled ]] &&
    ! report_any_known "${ipregistry[susetype]}" "${ipregistry[scomtype]}" "${ipregistry[countrycode]}" "${ipregistry[proxy]}" "${ipregistry[vpn]}" "${ipregistry[tor]}" "${ipregistry[server]}" "${ipregistry[abuser]}";then
@@ -618,44 +623,16 @@ if [[ -n "${cloudflare[status]:-}" && "${cloudflare[status]}" != "not_configured
 missing+=("Cloudflare IP Intelligence")
 fi
 if ! report_any_known "${ip2location[susetype]}" "${ip2location[scomtype]}" "${ip2location[score]}" "${ip2location[countrycode]}" "${ip2location[proxy]}" "${ip2location[vpn]}" "${ip2location[tor]}" "${ip2location[server]}" "${ip2location[abuser]}" "${ip2location[robot]}";then
-case "${ip2location[source]:-check_place_relay}:${ip2location[status]}" in
-*:disabled) ;;
-check_place_relay:cloudflare_blocked)relay_cloudflare_blocked+=("IP2Location")
-;;
-check_place_relay:http_403)relay_http_403+=("IP2Location")
-;;
-*)missing+=("IP2Location")
-esac
+report_relay_gap IP2Location "${ip2location[source]:-check_place_relay}:${ip2location[status]}"
 fi
 if ! report_any_known "${abuseipdb[susetype]}" "${abuseipdb[score]}";then
-case "${abuseipdb[source]:-check_place_relay}:${abuseipdb[status]}" in
-*:disabled) ;;
-check_place_relay:cloudflare_blocked)relay_cloudflare_blocked+=("AbuseIPDB")
-;;
-check_place_relay:http_403)relay_http_403+=("AbuseIPDB")
-;;
-*)missing+=("AbuseIPDB")
-esac
+report_relay_gap AbuseIPDB "${abuseipdb[source]:-check_place_relay}:${abuseipdb[status]}"
 fi
 if ! report_any_known "${scamalytics[score]}" "${scamalytics[countrycode]}" "${scamalytics[proxy]}" "${scamalytics[vpn]}" "${scamalytics[tor]}" "${scamalytics[server]}" "${scamalytics[abuser]}" "${scamalytics[robot]}";then
-case "${scamalytics[source]:-check_place_relay}:${scamalytics[status]}" in
-*:disabled) ;;
-check_place_relay:cloudflare_blocked)relay_cloudflare_blocked+=("Scamalytics")
-;;
-check_place_relay:http_403)relay_http_403+=("Scamalytics")
-;;
-*)missing+=("Scamalytics")
-esac
+report_relay_gap Scamalytics "${scamalytics[source]:-check_place_relay}:${scamalytics[status]}"
 fi
 if ! report_any_known "${ipdata[countrycode]}" "${ipdata[proxy]}" "${ipdata[tor]}" "${ipdata[server]}" "${ipdata[abuser]}";then
-case "${ipdata[source]:-check_place_relay}:${ipdata[status]}" in
-*:disabled) ;;
-check_place_relay:cloudflare_blocked)relay_cloudflare_blocked+=("ipdata")
-;;
-check_place_relay:http_403)relay_http_403+=("ipdata")
-;;
-*)missing+=("ipdata")
-esac
+report_relay_gap ipdata "${ipdata[source]:-check_place_relay}:${ipdata[status]}"
 fi
 case "$YY:${ping0[status]}" in
 cn:not_applicable_target)missing+=("Ping0（/geo 仅核对当前出口，指定目标时跳过）")
@@ -666,10 +643,15 @@ en:not_applicable_target)missing+=("Ping0 (/geo verifies the current egress only
 *)missing+=("Ping0 ($(report_query_status "${ping0[status]:-unknown}"))")
 esac
 [[ "${ripestat[status]}" == (announced|not_announced|disabled) ]]||missing+=("RIPEstat ($(report_query_status "${ripestat[status]:-unknown}"))")
-if [[ "${internetdb[status]}" != "not_found" && "${internetdb[status]}" != disabled ]] &&
-   ! report_any_known "${internetdb[ports]}" "${internetdb[port_count]}" "${internetdb[hostname_count]}" "${internetdb[vulnerability_count]}" "${internetdb[tags]}";then
-missing+=("Shodan InternetDB ($(report_query_status "${internetdb[status]:-unknown}"))")
-fi
+case "$YY:${shodan[status]}" in
+cn:not_applicable_family)missing+=("Shodan InternetDB（仅收录 IPv4，IPv6 时跳过）")
+;;
+en:not_applicable_family)missing+=("Shodan InternetDB (IPv4 only; skipped for IPv6)")
+;;
+*:not_found|*:disabled) ;;
+*)report_any_known "${shodan[ports]}" "${shodan[port_count]}" "${shodan[hostname_count]}" "${shodan[vulnerability_count]}" "${shodan[tags]}"||
+  missing+=("Shodan InternetDB ($(report_query_status "${shodan[status]:-unknown}"))")
+esac
 if (( ${#relay_cloudflare_blocked[@]} ));then
 if [[ "$YY" == "cn" ]];then
 missing+=("Check.Place 被 Cloudflare 阻挡（${(j:、:)relay_cloudflare_blocked[@]}）")
@@ -686,11 +668,9 @@ fi
 fi
 if (( ${#transport_retry[@]} ));then
 local -a retry_answered retry_failed
-local retry_id retry_array
+local retry_id
 for retry_id in "${transport_retry[@]}";do
-retry_array="$retry_id"
-[[ "$retry_id" == shodan ]]&&retry_array=internetdb
-if [[ "${(P)${:-${retry_array}[status]}}" == (tls_error|timeout|network_error) ]];then
+if [[ "${(P)${:-${retry_id}[status]}}" == (tls_error|timeout|network_error) ]];then
 retry_failed+=("${reputation_source_labels[$retry_id]:-$retry_id}")
 else
 retry_answered+=("${reputation_source_labels[$retry_id]:-$retry_id}")

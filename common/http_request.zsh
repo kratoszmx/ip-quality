@@ -25,24 +25,34 @@ print -r -- "url = \"$endpoint\""
 }|curl -q "$@" --config -
 }
 
-# One bounded public JSON GET over the reporter's interface selection ($CurlARG).
+# One bounded public GET (10 s) over the reporter's interface selection
+# ($CurlARG), decoded into provider_http_response; exit 0 only for curl success
+# plus a 2xx envelope. CURL_ARG adds public options such as -L or headers.
+provider_http_get(){
+emulate -LR zsh
+setopt SH_WORD_SPLIT
+typeset address_family="$1" endpoint="$2" maximum_bytes="$3" wire_response
+shift 3
+wire_response=$(curl -q $CurlARG -sS -$address_family -m 10 \
+  --max-filesize "$maximum_bytes" --write-out $'\n%{http_code}' "$@" "$endpoint" 2>/dev/null)
+provider_decode_http_response "$wire_response" "$?"
+}
+
+# provider_http_get with redirects followed, accepting only one JSON object.
 # Sets PROVIDER_RESPONSE_STATUS/BODY; exit 0 only for a 2xx JSON object.
 typeset -g PROVIDER_RESPONSE_BODY=""
 typeset -g PROVIDER_RESPONSE_STATUS="unknown"
 provider_fetch_public_json(){
 emulate -LR zsh
-setopt SH_WORD_SPLIT
 typeset address_family="$1"
 typeset endpoint="$2"
 typeset maximum_bytes="${3:-262144}"
 if (( $# >= 3 ));then shift 3;else shift 2;fi
-typeset wire_response response_body
+typeset response_body
 
 PROVIDER_RESPONSE_BODY=""
 PROVIDER_RESPONSE_STATUS="unknown"
-wire_response=$(curl -q $CurlARG -sS -L -$address_family -m 10 \
-  --max-filesize "$maximum_bytes" --write-out $'\n%{http_code}' "$@" "$endpoint" 2>/dev/null)
-provider_decode_http_response "$wire_response" "$?"
+provider_http_get "$address_family" "$endpoint" "$maximum_bytes" -L "$@"
 PROVIDER_RESPONSE_STATUS="${provider_http_response[status]}"
 [[ "$PROVIDER_RESPONSE_STATUS" == ok ]]||return 1
 response_body="${provider_http_response[body]}"

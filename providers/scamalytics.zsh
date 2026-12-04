@@ -3,8 +3,10 @@
 # Scamalytics public target page. This is not its subscription JSON API.
 # Match both page identity and its embedded example, then project only known
 # labels. Missing/conflicting table cells remain unknown rather than false.
-# Parsers use provider_json_fields; standalone fixture runs load it here.
+# Parsers use provider_json_fields and the page fallback provider_http_get;
+# standalone fixture runs load them here.
 (( ${+functions[provider_json_fields]} ))||source "${${(%):-%x}:A:h:h}/common/provider_values.zsh"
+(( ${+functions[provider_http_get]} ))||source "${${(%):-%x}:A:h:h}/common/http_request.zsh"
 typeset -gA scamalytics_parsed=()
 
 scamalytics_parse_page(){
@@ -68,10 +70,7 @@ fi
 if [[ "${scamalytics[status]}" != ok ]];then
 scamalytics[relay_status]="${scamalytics[status]}"
 scamalytics[source]=public_demo
-typeset wire_response
-wire_response=$(curl -q $CurlARG -sS -$1 -m 10 --max-filesize 262144 \
-  --write-out $'\n%{http_code}' "https://scamalytics.com/ip/$IP" 2>/dev/null)
-provider_decode_http_response "$wire_response" "$?"
+provider_http_get "$1" "https://scamalytics.com/ip/$IP" 262144
 scamalytics[status]="${provider_http_response[status]}"
 [[ "${scamalytics[status]}" == ok ]]||return 0
 if ! scamalytics_parse_page "${provider_http_response[body]}" "$IP";then
@@ -85,15 +84,15 @@ done
 return 0
 fi
 provider_json_fields "$RESPONSE" '
-  ([.external_datasources.maxmind_geolite2.ip_country_code] | if length == 0 then "" else .[0] end),
-  ([.external_datasources.firehol.is_proxy] | if length == 0 then "" else .[0] end),
-  ([.external_datasources.x4bnet.is_tor] | if length == 0 then "" else .[0] end),
-  ([.scamalytics.scamalytics_proxy.is_vpn] | if length == 0 then "" else .[0] end),
-  ([.scamalytics.scamalytics_proxy.is_datacenter] | if length == 0 then "" else .[0] end),
-  ([.scamalytics.is_blacklisted_external] | if length == 0 then "" else .[0] end),
-  ([.external_datasources.x4bnet.is_blacklisted_spambot] | if length == 0 then "" else .[0] end),
-  ([.external_datasources.x4bnet.is_bot_operamini] | if length == 0 then "" else .[0] end),
-  ([.external_datasources.x4bnet.is_bot_semrush] | if length == 0 then "" else .[0] end)' countrycode proxy tor vpn server abuser robot1 robot2 robot3||true
+  .external_datasources.maxmind_geolite2.ip_country_code,
+  .external_datasources.firehol.is_proxy,
+  .external_datasources.x4bnet.is_tor,
+  .scamalytics.scamalytics_proxy.is_vpn,
+  .scamalytics.scamalytics_proxy.is_datacenter,
+  .scamalytics.is_blacklisted_external,
+  .external_datasources.x4bnet.is_blacklisted_spambot,
+  .external_datasources.x4bnet.is_bot_operamini,
+  .external_datasources.x4bnet.is_bot_semrush' countrycode proxy tor vpn server abuser robot1 robot2 robot3||true
 scamalytics+=("${(@kv)provider_fields[@]}")
 scamalytics[robot]=$(provider_merge_boolean_signals "${scamalytics[robot1]}" "${scamalytics[robot2]}" "${scamalytics[robot3]}")
 scamalytics[score]=$(print -rn -- "$RESPONSE"|jq -r '.scamalytics.scamalytics_score')

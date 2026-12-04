@@ -7,6 +7,7 @@ require_relative "../common/network_environment"
 require_relative "../runner/profile"
 require_relative "../runner/subscription_catalog"
 require_relative "../runner/isolated_mihomo_session"
+require_relative "../runner/process_group"
 require_relative "../runner/source_catalog"
 
 module IpQuality
@@ -44,7 +45,6 @@ module IpQuality
       @list_leaves = false
       @direct = false
       @specific_ip = nil
-      @route_scope = "reputation"
       @confirmed = false
       @config_test_only = false
       @mihomo_explicit = false
@@ -255,17 +255,17 @@ module IpQuality
 
     def print_subscription_list(entries)
       @stdout.puts "Cached remote subscriptions:"
-      entries.each_with_index { |entry, index| @stdout.printf("%3d  %s\n", index + 1, entry.name) }
+      print_numbered(entries.map(&:name))
+    end
+
+    def print_numbered(labels)
+      labels.each_with_index { |label, index| @stdout.printf("%3d  %s\n", index + 1, label) }
     end
 
     def select_route(entries)
-      choices = FIXED_ROUTES.map(&:first) + entries
-      labels = FIXED_ROUTES.map(&:last) + entries.map { |entry| "Cached subscription: #{entry.name}" }
       @stdout.puts "Available test routes:"
-      labels.each_with_index { |label, index| @stdout.printf("%3d  %s\n", index + 1, label) }
-      @stdout.print "Select one route number: "
-      @stdout.flush
-      choices.fetch(read_selection(choices.length, "route"))
+      print_numbered(FIXED_ROUTES.map(&:last) + entries.map { |entry| "Cached subscription: #{entry.name}" })
+      choose(FIXED_ROUTES.map(&:first) + entries, "route")
     end
 
     def select_specific_ip
@@ -289,36 +289,33 @@ module IpQuality
 
     def select_subscription(entries)
       print_subscription_list(entries)
-      @stdout.print "Select one subscription number: "
-      @stdout.flush
-      entries.fetch(read_selection(entries.length, "subscription"))
+      choose(entries, "subscription")
     end
 
     def print_leaf_list(names)
       raise ClashLeafProfile::Error, "the selected profile has no inline leaf proxies" if names.empty?
 
       @stdout.puts "Available inline leaves (groups and built-ins excluded):"
-      names.each_with_index { |name, index| @stdout.printf("%3d  %s\n", index + 1, name) }
+      print_numbered(names)
     end
 
     def select_leaf(names)
-      raise ClashLeafProfile::Error, "the selected profile has no inline leaf proxies" if names.empty?
-
       print_leaf_list(names)
-      @stdout.print "Select one leaf number: "
-      @stdout.flush
-      names.fetch(read_selection(names.length, "leaf"))
+      choose(names, "leaf")
     end
 
-    def read_selection(length, label)
+    # Prompt for one listed number and return that element of CHOICES.
+    def choose(choices, label)
+      @stdout.print "Select one #{label} number: "
+      @stdout.flush
       answer = @stdin.gets
       raise OptionParser::InvalidArgument, "no #{label} selection was entered" unless answer
 
       stripped = answer.strip
-      unless stripped.match?(/\A[0-9]+\z/) && stripped.to_i.between?(1, length)
+      unless stripped.match?(/\A[0-9]+\z/) && stripped.to_i.between?(1, choices.length)
         raise OptionParser::InvalidArgument, "#{label} selection must be a listed number"
       end
-      stripped.to_i - 1
+      choices.fetch(stripped.to_i - 1)
     end
 
     def ensure_exact_leaf!(profile, selected)
@@ -357,17 +354,19 @@ module IpQuality
         @stdout.puts "  route: current system route with inherited proxy environment removed"
         @stdout.puts "  runtime: reporter only; no temporary Mihomo process"
         @stdout.puts "  reporter scope: reputation only; providers receive the explicit target"
+        @stdout.puts "  TLS handshake failure (no HTTP request sent): that source is retried once on the same route and target after 5 s"
         @stdout.puts "  reputation sources:"
         @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: true)
         @stdout.puts "  start gate: add --confirm-network-lookup"
         return
       end
       @stdout.puts "Direct reputation route plan (no network access has occurred)"
-      @stdout.puts "  route: current system IPv#{@family == "-6" ? "6" : "4"} route with inherited proxy environment removed"
+      @stdout.puts "  route: current system IPv#{ip_version} route with inherited proxy environment removed"
       @stdout.puts "  live Clash profile/selection: read only and unchanged"
       @stdout.puts "  runtime: reporter; optional DB-IP hidden-browser fallback; no temporary Mihomo process"
       @stdout.puts "  reporter scope: reputation only"
       @stdout.puts "  measurement boundary: current system route only; no subscription leaf is claimed"
+      @stdout.puts "  TLS handshake failure (no HTTP request sent): egress discovery repeats its round after 5 s, at most twice; a failed source is retried once on the same route and target after 5 s"
       @stdout.puts "  reputation sources:"
       @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: false)
       @stdout.puts "  note: an active system-level VPN or TUN can still influence the system route"
@@ -376,7 +375,16 @@ module IpQuality
 
     def configure_direct_route!
       @family ||= "-4"
-      @route_scope = "reputation"
+    end
+
+    def ip_version
+      @family == "-6" ? "6" : "4"
+    end
+
+    def exit_code(result)
+      return 0 if result && result.success?
+
+      result && result.exitstatus ? result.exitstatus : 1
     end
 
     def run_direct_route
@@ -388,7 +396,7 @@ module IpQuality
       if @specific_ip
         @stderr.puts "[route-runner] Inspecting specific IP #{@specific_ip} through provider target parameters over the current system route; no Mihomo process is started."
       else
-        @stderr.puts "[route-runner] Testing IP reputation through the current system IPv#{@family == "-6" ? "6" : "4"} route; no Mihomo process is started."
+        @stderr.puts "[route-runner] Testing IP reputation through the current system IPv#{ip_version} route; no Mihomo process is started."
       end
       result = run_reporter(NetworkEnvironment.without_proxy_variables, reporter_command)
       if @specific_ip
@@ -396,9 +404,7 @@ module IpQuality
       else
         @stderr.puts "[route-runner] Direct reputation report finished; live Clash state was unchanged."
       end
-      return 0 if result.success?
-
-      result.exitstatus || 1
+      exit_code(result)
     end
 
     def run_live_report(session)
@@ -408,9 +414,7 @@ module IpQuality
         result = run_reporter(running.proxy_environment, reporter_command)
       end
       @stderr.puts "[leaf-runner] Isolated Mihomo stopped; live Clash state was unchanged."
-      return 0 if result && result.success?
-
-      result && result.exitstatus ? result.exitstatus : 1
+      exit_code(result)
     end
 
     def reporter_command
@@ -420,7 +424,7 @@ module IpQuality
         @reporter_path,
         "--confirm-network-lookup",
         "--scope",
-        @route_scope
+        "reputation"
       ]
       command << @family if @family
       command.concat(@report_arguments)
@@ -449,29 +453,7 @@ module IpQuality
       pid = nil
       status
     ensure
-      terminate_reporter_process_group(pid) if pid
-    end
-
-    def terminate_reporter_process_group(pid)
-      begin
-        Process.kill("TERM", -pid)
-      rescue Errno::ESRCH
-        Process.waitpid(pid)
-        return
-      end
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REPORTER_STOP_TIMEOUT_SECONDS
-      loop do
-        waited = Process.waitpid2(pid, Process::WNOHANG)
-        return if waited
-        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-
-        sleep 0.05
-      end
-
-      Process.kill("KILL", -pid)
-      Process.waitpid(pid)
-    rescue Errno::ECHILD, Errno::ESRCH
-      nil
+      ProcessGroup.terminate(pid, REPORTER_STOP_TIMEOUT_SECONDS) if pid
     end
   end
 end

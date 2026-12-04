@@ -2,8 +2,10 @@
 # redistributing this file.
 # IP2Location's public lookup embeds a target-specific JSON example. Read that
 # data without executing page scripts or deriving false flags from missing text.
-# Parsers use provider_json_fields; standalone fixture runs load it here.
+# Parsers use provider_json_fields and the page fallback provider_http_get;
+# standalone fixture runs load them here.
 (( ${+functions[provider_json_fields]} ))||source "${${(%):-%x}:A:h:h}/common/provider_values.zsh"
+(( ${+functions[provider_http_get]} ))||source "${${(%):-%x}:A:h:h}/common/http_request.zsh"
 ip2location_page_response(){
 emulate -LR zsh
 typeset page="$1" target="$2"
@@ -36,6 +38,26 @@ print -rn -- "$1"|jq -L "${${(%):-%x}:A:h:h}/common" -e --arg target "$2" '
 ' >/dev/null 2>&1
 }
 
+# IP2Location usage codes ("DCH", "ISP/MOB", ...): the first code's stype label.
+ip2location_usage_label(){
+case "${1%%/*}" in
+"COM")print -rn -- "${stype[business]}" ;;
+"DCH")print -rn -- "${stype[hosting]}" ;;
+"EDU")print -rn -- "${stype[education]}" ;;
+"GOV")print -rn -- "${stype[government]}" ;;
+"ORG")print -rn -- "${stype[organization]}" ;;
+"MIL")print -rn -- "${stype[military]}" ;;
+"LIB")print -rn -- "${stype[library]}" ;;
+"CDN")print -rn -- "${stype[cdn]}" ;;
+"ISP")print -rn -- "${stype[lineisp]}" ;;
+"MOB")print -rn -- "${stype[mobile]}" ;;
+"SES")print -rn -- "${stype[spider]}" ;;
+"RSV")print -rn -- "${stype[reserved]}" ;;
+""|"null")print -rn -- "${stype[unknown]}" ;;
+*)print -rn -- "${stype[other]}"
+esac
+}
+
 db_ip2location(){
 show_progress "${sinfo[database]}IP2LOCATION"
 ip2location=()
@@ -49,10 +71,7 @@ fi
 if [[ "${ip2location[status]}" != ok ]];then
 ip2location[relay_status]="${ip2location[status]}"
 ip2location[source]=public_demo
-typeset wire_response
-wire_response=$(curl -q $CurlARG -sS -$1 -m 10 --max-filesize 262144 \
-  --write-out $'\n%{http_code}' "https://www.ip2location.com/$IP" 2>/dev/null)
-provider_decode_http_response "$wire_response" "$?"
+provider_http_get "$1" "https://www.ip2location.com/$IP" 262144
 ip2location[status]="${provider_http_response[status]}"
 [[ "${ip2location[status]}" == ok ]]||return 0
 if ! RESPONSE=$(ip2location_page_response "${provider_http_response[body]}" "$IP") ||
@@ -62,86 +81,28 @@ return 0
 fi
 fi
 provider_json_fields "$RESPONSE" '
-  ([.usage_type] | if length == 0 then "" else .[0] end),
-  ([.as_info.as_usage_type] | if length == 0 then "" else .[0] end)' usetype comtype||true
+  .usage_type,
+  .as_info.as_usage_type' usetype comtype||true
 ip2location+=("${(@kv)provider_fields[@]}")
-local first_use="${ip2location[usetype]%%/*}"
-case $first_use in
-"COM")ip2location[susetype]="${stype[business]}"
-;;
-"DCH")ip2location[susetype]="${stype[hosting]}"
-;;
-"EDU")ip2location[susetype]="${stype[education]}"
-;;
-"GOV")ip2location[susetype]="${stype[government]}"
-;;
-"ORG")ip2location[susetype]="${stype[organization]}"
-;;
-"MIL")ip2location[susetype]="${stype[military]}"
-;;
-"LIB")ip2location[susetype]="${stype[library]}"
-;;
-"CDN")ip2location[susetype]="${stype[cdn]}"
-;;
-"ISP")ip2location[susetype]="${stype[lineisp]}"
-;;
-"MOB")ip2location[susetype]="${stype[mobile]}"
-;;
-"SES")ip2location[susetype]="${stype[spider]}"
-;;
-"RSV")ip2location[susetype]="${stype[reserved]}"
-;;
-""|"null")ip2location[susetype]="${stype[unknown]}"
-;;
-*)ip2location[susetype]="${stype[other]}"
-esac
-first_use="${ip2location[comtype]%%/*}"
-case $first_use in
-"COM")ip2location[scomtype]="${stype[business]}"
-;;
-"DCH")ip2location[scomtype]="${stype[hosting]}"
-;;
-"EDU")ip2location[scomtype]="${stype[education]}"
-;;
-"GOV")ip2location[scomtype]="${stype[government]}"
-;;
-"ORG")ip2location[scomtype]="${stype[organization]}"
-;;
-"MIL")ip2location[scomtype]="${stype[military]}"
-;;
-"LIB")ip2location[scomtype]="${stype[library]}"
-;;
-"CDN")ip2location[scomtype]="${stype[cdn]}"
-;;
-"ISP")ip2location[scomtype]="${stype[lineisp]}"
-;;
-"MOB")ip2location[scomtype]="${stype[mobile]}"
-;;
-"SES")ip2location[scomtype]="${stype[spider]}"
-;;
-"RSV")ip2location[scomtype]="${stype[reserved]}"
-;;
-""|"null")ip2location[scomtype]="${stype[unknown]}"
-;;
-*)ip2location[scomtype]="${stype[other]}"
-esac
+ip2location[susetype]=$(ip2location_usage_label "${ip2location[usetype]}")
+ip2location[scomtype]=$(ip2location_usage_label "${ip2location[comtype]}")
 provider_json_fields "$RESPONSE" '
-  ([.country_code] | if length == 0 then "" else .[0] end),
-  ([.is_proxy] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_public_proxy] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_web_proxy] | if length == 0 then "" else .[0] end)' countrycode proxy0 proxy1 proxy2||true
+  .country_code,
+  .is_proxy,
+  .proxy.is_public_proxy,
+  .proxy.is_web_proxy' countrycode proxy0 proxy1 proxy2||true
 ip2location+=("${(@kv)provider_fields[@]}")
 ip2location[proxy]=$(provider_merge_boolean_signals "${ip2location[proxy0]}" "${ip2location[proxy1]}" "${ip2location[proxy2]}")
 provider_json_fields "$RESPONSE" '
-  ([.proxy.is_tor] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_vpn] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_data_center] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_spammer] | if length == 0 then "" else .[0] end)' tor vpn server abuser||true
+  .proxy.is_tor,
+  .proxy.is_vpn,
+  .proxy.is_data_center,
+  .proxy.is_spammer' tor vpn server abuser||true
 ip2location+=("${(@kv)provider_fields[@]}")
 provider_json_fields "$RESPONSE" '
-  ([.proxy.is_web_crawler] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_scanner] | if length == 0 then "" else .[0] end),
-  ([.proxy.is_botnet] | if length == 0 then "" else .[0] end)' robot1 robot2 robot3||true
+  .proxy.is_web_crawler,
+  .proxy.is_scanner,
+  .proxy.is_botnet' robot1 robot2 robot3||true
 ip2location+=("${(@kv)provider_fields[@]}")
 ip2location[robot]=$(provider_merge_boolean_signals "${ip2location[robot1]}" "${ip2location[robot2]}" "${ip2location[robot3]}")
 ip2location[score]=$(print -rn -- "$RESPONSE"|jq -r '.fraud_score')

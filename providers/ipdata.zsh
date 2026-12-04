@@ -69,11 +69,11 @@ fi
 fi
 ipdata[risk_status]=ok
 provider_json_fields "$RESPONSE" '
-  ([.country_code] | if length == 0 then "" else .[0] end),
-  ([.threat.is_proxy] | if length == 0 then "" else .[0] end),
-  ([.threat.is_vpn] | if length == 0 then "" else .[0] end),
-  ([.threat.is_tor] | if length == 0 then "" else .[0] end),
-  ([.threat.is_datacenter] | if length == 0 then "" else .[0] end)' countrycode proxy vpn tor server||true
+  .country_code,
+  .threat.is_proxy,
+  .threat.is_vpn,
+  .threat.is_tor,
+  .threat.is_datacenter' countrycode proxy vpn tor server||true
 ipdata+=("${(@kv)provider_fields[@]}")
 ipdata[abuser1]=$(print -rn -- "$RESPONSE"|jq -r '.threat.is_threat')
 ipdata[abuser2]=$(print -rn -- "$RESPONSE"|jq -r '.threat.is_known_abuser')

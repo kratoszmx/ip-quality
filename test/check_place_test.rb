@@ -193,7 +193,7 @@ class CheckPlaceTest < ReporterTestCase
       }
       maxmind[asn]=999 maxmind[city]=stale maxmind[org]=stale maxmind[map]=stale
       basic_source=maxmind
-      db_maxmind_relay 4 || true
+      db_maxmind 4 || true
       jq -cn --arg status "${maxmind[status]}" --arg source "$basic_source" \
         --arg asn "${maxmind[asn]}" --arg organization "${maxmind[org]}" \
         --arg city "${maxmind[city]}" --arg lat "${maxmind[lat]}" --arg lon "${maxmind[lon]}" \
@@ -225,7 +225,7 @@ class CheckPlaceTest < ReporterTestCase
         }
       ZSH
       result = zsh(probe + operations, COMMON_PROVIDER_LIBRARY, provider_library("check_place"),
-        reporter_functions("provider_fetch_public_json"), response, calls, curl_exit.to_s)
+        reporter_functions("provider_http_get", "provider_fetch_public_json"), response, calls, curl_exit.to_s)
       result + [File.readlines(calls, chomp: true)]
     end
   end

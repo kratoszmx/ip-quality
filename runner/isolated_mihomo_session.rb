@@ -5,6 +5,7 @@ require "open3"
 require "socket"
 require "tmpdir"
 require_relative "../common/network_environment"
+require_relative "process_group"
 require_relative "safe_snapshot"
 
 module IpQuality
@@ -186,13 +187,17 @@ module IpQuality
     end
 
     def write_owner_marker
-      marker = File.join(@workspace, OWNER_MARKER)
-      File.open(marker, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
-        file.write("#{Process.pid}\n")
+      write_private_file(File.join(@workspace, OWNER_MARKER), "#{Process.pid}\n", File::EXCL)
+    end
+
+    # Write and fsync a mode-0600 file; CREATE_FLAG is File::EXCL or File::TRUNC.
+    def write_private_file(path, content, create_flag)
+      File.open(path, File::WRONLY | File::CREAT | create_flag, 0o600) do |file|
+        file.write(content)
         file.flush
         file.fsync
       end
-      File.chmod(0o600, marker)
+      File.chmod(0o600, path)
     end
 
     def preferred_temp_parent
@@ -223,13 +228,7 @@ module IpQuality
     end
 
     def write_config(candidate_port)
-      rendered = @profile.render(@leaf_name, mixed_port: candidate_port)
-      File.open(@config_path, File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |file|
-        file.write(rendered)
-        file.flush
-        file.fsync
-      end
-      File.chmod(0o600, @config_path)
+      write_private_file(@config_path, @profile.render(@leaf_name, mixed_port: candidate_port), File::TRUNC)
     end
 
     def mihomo_environment
@@ -269,8 +268,8 @@ module IpQuality
     end
 
     def wait_for_owned_listener(candidate_port)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + START_TIMEOUT_SECONDS
-      while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      deadline = ProcessGroup.monotonic_now + START_TIMEOUT_SECONDS
+      while ProcessGroup.monotonic_now < deadline
         return false if reap_if_exited
         return true if listener_owned_by_child?(candidate_port)
 
@@ -316,33 +315,10 @@ module IpQuality
     def stop_process
       return unless @pid
 
-      if reap_if_exited
-        @pid = nil
-        return
-      end
-
-      process_group_signal("TERM")
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STOP_TIMEOUT_SECONDS
-      until Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-        break if reap_if_exited
-
-        sleep 0.05
-      end
-      unless @reaped
-        process_group_signal("KILL")
-        Process.waitpid(@pid)
-        @reaped = true
-      end
-    rescue Errno::ECHILD
+      ProcessGroup.terminate(@pid, STOP_TIMEOUT_SECONDS) unless reap_if_exited
       @reaped = true
     ensure
       @pid = nil
-    end
-
-    def process_group_signal(signal)
-      Process.kill(signal, -@pid)
-    rescue Errno::ESRCH
-      nil
     end
   end
 end

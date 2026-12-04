@@ -15,13 +15,9 @@ info_source="IPinfo public demo widget"
 # The IPinfo widget has no subdivision or continent code.
 info=("${(@kv)ipinfo[@]}" subcode "" sub "" continentcode "")
 fi
-if [[ -n "${info[countrycode]:-}" && "${info[countrycode]:-}" != "null" ]];then
-if [[ "${info[countrycode]:-}" == "${info[regcountrycode]:-}" ]];then
-info_type=$(clean_ansi "${sbasic[type0]:-}")
-else
-info_type=$(clean_ansi "${sbasic[type1]:-}")
-fi
-fi
+local type_key
+type_key=$(report_ip_type_key "${info[countrycode]:-}" "${info[regcountrycode]:-}")&&
+  info_type=$(clean_ansi "${sbasic[$type_key]:-}")
 
 local reputation_enabled=false
 scope_includes reputation&&reputation_enabled=true
@@ -173,11 +169,11 @@ ipjson=$(jq -n \
 --arg ping_risk "${ping0[riskstatus]:-official_public_endpoint_does_not_expose_risk}" \
 --arg routing_status "${ripestat[status]:-unknown}" --arg routing_prefix "${ripestat[prefix]:-}" \
 --arg routing_origins "${ripestat[origins]:-}" \
---arg exposure_status "${internetdb[status]:-unknown}" --arg exposure_ports "${internetdb[ports]:-}" \
---arg exposure_port_count "${internetdb[port_count]:-}" \
---arg exposure_hostname_count "${internetdb[hostname_count]:-}" \
---arg exposure_vulns "${internetdb[vulnerability_count]:-}" \
---arg exposure_tags "${internetdb[tags]:-}" \
+--arg exposure_status "${shodan[status]:-unknown}" --arg exposure_ports "${shodan[ports]:-}" \
+--arg exposure_port_count "${shodan[port_count]:-}" \
+--arg exposure_hostname_count "${shodan[hostname_count]:-}" \
+--arg exposure_vulns "${shodan[vulnerability_count]:-}" \
+--arg exposure_tags "${shodan[tags]:-}" \
 '
 def opt($value):
   if $value == "" or $value == "null" or $value == "未知" or ($value | ascii_downcase) == "unknown"

@@ -67,7 +67,7 @@ typeset -g maxmind_field_program='.ASN.AutonomousSystemNumber, .ASN.AutonomousSy
   (if (.City.Subdivisions | length) > 0 then .City.Subdivisions[0].Name else "N/A" end),
   .Country.IsoCode, .Country.Name, .Country.RegisteredCountry.IsoCode, .Country.RegisteredCountry.Name'
 
-db_maxmind_relay(){
+db_maxmind(){
 show_progress "${sinfo[database]}Check.Place / MaxMind relay"
 maxmind=()
 basic_source=ipinfo

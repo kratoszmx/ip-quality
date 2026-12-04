@@ -55,11 +55,11 @@ print -rn -- "$response"|jq -L "${${(%):-%x}:A:h:h}/common" -e --arg expected "$
     (.threatLevel | type == "string" and test("^(low|medium|high)$"; "i")))
 ' >/dev/null 2>&1||return 1
 provider_json_fields "$response" '
-  ([.ipAddress] | if length == 0 then "" else .[0] end),
-  ([.countryCode] | if length == 0 then "" else .[0] end),
-  ([.countryName // empty] | if length == 0 then "" else .[0] end),
-  ([.stateProv // empty] | if length == 0 then "" else .[0] end),
-  ([.city // empty] | if length == 0 then "" else .[0] end)' ip country_code country region city||return 1
+  .ipAddress,
+  .countryCode,
+  (.countryName // ""),
+  (.stateProv // ""),
+  (.city // "")' ip country_code country region city||return 1
 dbip_parsed+=("${(@kv)provider_fields[@]}")
 dbip_parsed[risk_status]=not_provided
 dbip_parsed[threat_level]=$(print -rn -- "$response"|jq -r '.threatLevel // empty | ascii_downcase')

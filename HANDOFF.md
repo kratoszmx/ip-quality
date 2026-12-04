@@ -98,9 +98,29 @@ The full offline suite passed: 152 reporter cases / 4,410 assertions, 36 IPQS
 and 67 provider-account cases. Private live receipts and validation:
 `reports/verification-20261119/` and `reports/ipapi-login-policy-20261119/`.
 
-### wincn TLS retry — 2026-11-27: rounds and retries for a flapping leaf
+### Shared helpers, tests and docs — 2026-12-04; wincn TLS retry — 2026-11-27
 
-Reporter `v2026-11-27-standalone.62`. The `hongkongvps`/`wincn` leaf flaps:
+Reporter `v2026-12-04-standalone.63`. Two linked sessions did this round in
+one checkout, each owning its own files, and the lane owner reviewed and
+committed. Runtime (opus-2): `provider_http_get` in `common/http_request.zsh`
+replaces five adapters' copies of the bounded GET and backs
+`provider_fetch_public_json`; each source ID now names its result array
+and its `db_ID` adapter (`shodan`, `db_shodan`, `db_maxmind`), which removed the
+adapter table and the `internetdb` mapping. Also new: `report_basic_lines` and
+`report_source_kind`/`report_relay_gap` in `report/`, a table-driven credential
+loader, and `runner/process_group.rb` for both process-group shutdowns. IPv6
+Shodan is now `not_applicable_family` (JSON was free text) and is listed as
+skipped. The basic-information IP type had never printed (`[ == ]` fails in
+zsh); it now prints, and terminal and JSON give no type when the registered
+country is unknown (`report_ip_type_key`). Tests/docs (opus-1): status labels in
+both languages, both retry paths in English, plan lines for every route, and
+19 per-case zsh processes merged into 3. Docs now explain behavior and
+experience instead of prohibitions. Offline suite: 146 reporter cases / 4,138
+assertions, 38 IPQS, 68 provider-account. No live run this round. Two app
+restarts cut the linked sessions off mid-turn; their edits survived, and a
+resume message continued them.
+
+wincn, 2026-11-27 on `.62`: the `hongkongvps`/`wincn` leaf flaps:
 probing `ipinfo.io/ip` through the isolated leaf every 2 s for 4 minutes gave
 6 of 98 requests failing in 2–6 s windows, each an instant curl 35. One window
 blanked most sources in the user's first run and failed all seven discovery

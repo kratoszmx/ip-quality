@@ -5,6 +5,8 @@ require_relative "support/reporter_test_case"
 class IpQualityTest < ReporterTestCase
   parallelize_me!
 
+  SOURCE_TLS_RETRY_PLAN = "  TLS handshake failure (no HTTP request sent): that source is retried once on the same route and target after 5 s"
+
   def test_default_reputation_plan_is_network_free_and_discloses_source_limits
     stdout, stderr, status = run_script
 
@@ -26,20 +28,24 @@ class IpQualityTest < ReporterTestCase
     ["media/AI sources:", "mail sources:", "DNSBL sources:"].each { |text| refute_includes stdout, text }
   end
 
+  # Every scope discovers the egress, so every plan discloses the discovery
+  # rounds; only scopes with reputation sources disclose the per-source retry.
   def test_each_scope_has_a_bounded_plan_and_retired_media_is_rejected
+    discovery = "  egress discovery: a round lost to TLS handshake failures is repeated after 5 s, at most twice"
     {
-      "reputation" => ["reputation sources:"],
+      "reputation" => ["reputation sources:", SOURCE_TLS_RETRY_PLAN],
       "dnsbl" => ["DNSBL sources:"],
       "mail" => ["mail sources:"],
       "mail-dnsbl" => ["mail sources:", "DNSBL sources:"],
-      "full" => ["mail sources:", "DNSBL sources:"]
+      "full" => ["reputation sources:", SOURCE_TLS_RETRY_PLAN, "mail sources:", "DNSBL sources:"]
     }.each do |scope, markers|
       stdout, stderr, status = run_script("--scope", scope)
       assert status.success?, "scope=#{scope}: #{stderr}"
       assert_empty stderr
       assert_includes stdout, "scope: #{scope}"
-      markers.each { |marker| assert_includes stdout, marker, scope }
+      ([discovery] + markers).each { |marker| assert_includes stdout, marker, scope }
       refute_includes stdout, "media/AI", scope
+      refute_includes stdout, SOURCE_TLS_RETRY_PLAN, scope unless markers.include?(SOURCE_TLS_RETRY_PLAN)
     end
     _stdout, stderr, status = run_script("--scope", "media-ai")
     assert_equal 64, status.exitstatus
@@ -117,6 +123,9 @@ class IpQualityTest < ReporterTestCase
     assert_includes stdout, "    Ping0: not applicable to an explicit target"
     refute_includes stdout, "visitor-egress lookup"
     assert_includes stdout, "IPQS direct fallback uses AliDNS"
+    # An explicit target skips egress discovery, so only the source retry applies.
+    assert_includes stdout, SOURCE_TLS_RETRY_PLAN
+    refute_includes stdout, "egress discovery: a round lost"
   end
 
   def test_non_public_ipv4_reference_boundaries
@@ -467,43 +476,49 @@ class IpQualityTest < ReporterTestCase
   end
 
   # A leaf that drops mid-run fails later sources at the TLS handshake, before
-  # any HTTP request. Those get one same-route retry after a pause; a timeout,
+  # any HTTP request. Those get one same-route retry after a pause, and a retried
+  # source that answers replaces its first failure (Shodan here); a timeout,
   # which may already have reached the provider, keeps its first answer.
   def test_tls_handshake_failures_get_one_same_route_retry_and_are_disclosed
     calls = File.join(reporter_workspace, "calls")
     report_path = File.join(reporter_workspace, "report.txt")
     write_fake_command("curl", <<~'ZSH')
       case "$*" in
-        *stat.ripe.net*) source=ripestat ;;
-        *internetdb.shodan.io*) source=shodan ;;
+        *stat.ripe.net*) source=ripestat body='{"status":"ok","data":{"prefix":"12.217.32.0/24","asns":[64500]}}' ;;
+        *internetdb.shodan.io*) source=shodan body='{"ip":"12.217.32.68","ports":[22,443],"vulns":[],"tags":[],"hostnames":[]}' ;;
+        *ipwhois.io*) source=ipwhois ;;
         *) source=other ;;
       esac
       print -r -- "$source" >> "$IPQUALITY_TEST_CALLS"
-      if [[ "$source" == shodan ]];then
+      if [[ "$source" == ipwhois ]];then
         print -rn -- $'\n000'
         exit 28
       fi
-      if [[ "$source" == ripestat && -e "$IPQUALITY_TEST_CALLS.ripestat" ]];then
-        print -r -- '{"status":"ok","data":{"prefix":"12.217.32.0/24","asns":[64500]}}'
+      if [[ -n "$body" && -e "$IPQUALITY_TEST_CALLS.$source" ]];then
+        print -r -- "$body"
         print -rn -- 200
         exit 0
       fi
-      [[ "$source" == ripestat ]]&&: > "$IPQUALITY_TEST_CALLS.ripestat"
+      : > "$IPQUALITY_TEST_CALLS.$source"
       print -rn -- $'\n000'
       exit 35
     ZSH
     write_fake_command("sleep", %q{print -r -- "sleep $*" >> "$IPQUALITY_TEST_CALLS"})
-    stdout, stderr, status = run_script("--sources", "ipapi,ripestat,shodan", "--confirm-network-lookup",
-      "-4", "-j", "-o", report_path, "12.217.32.68", env: NO_PROXY_ENV.merge("IPQUALITY_TEST_CALLS" => calls))
+    stdout, stderr, status = run_script("--sources", "ipapi,ipwhois,ripestat,shodan", "--confirm-network-lookup",
+      "-4", "-E", "-j", "-o", report_path, "12.217.32.68", env: NO_PROXY_ENV.merge("IPQUALITY_TEST_CALLS" => calls))
     assert status.success?, stderr
-    assert_equal %w[other ripestat shodan] + ["sleep 5"] + %w[other ripestat], File.readlines(calls, chomp: true)
+    assert_equal %w[other ipwhois ripestat shodan] + ["sleep 5"] + %w[other ripestat shodan],
+      File.readlines(calls, chomp: true)
     report = JSON.parse(stdout)
-    assert_equal %w[ipapi ripestat], report.dig("Query", "TransportRetry")
-    assert_equal ["tls_error", "announced", "12.217.32.0/24", "timeout"],
-      [report.dig("ProviderStatus", "ipapi"), report.dig("Routing", "Status"),
-       report.dig("Routing", "Prefix"), report.dig("Exposure", "Status")]
+    assert_equal %w[ipapi ripestat shodan], report.dig("Query", "TransportRetry")
+    assert_equal ["tls_error", "timeout", "announced", "12.217.32.0/24"],
+      [report.dig("ProviderStatus", "ipapi"), report.dig("ProviderStatus", "IPWhois"),
+       report.dig("Routing", "Status"), report.dig("Routing", "Prefix")]
+    assert_equal ["available", [22, 443]], report["Exposure"].values_at("Status", "Ports")
     text = File.read(report_path)
-    assert_includes text, "首轮 TLS 握手失败的 2 个来源已在同一通路、同一目标重试一次：已回应 RIPEstat；仍连接失败 ipapi.is"
-    assert_includes text, "Shodan InternetDB (连接超时)"
+    assert_includes text, "3 source(s) whose first TLS handshake failed were retried once on the same route and target: " \
+      "answered RIPEstat, Shodan InternetDB; still failing ipapi.is"
+    assert_includes text, "Shodan: ports=22, 443 (count 2)"
+    assert_includes text, "No usable data this run (not a clean result): ipapi.is, IPWHOIS"
   end
 end

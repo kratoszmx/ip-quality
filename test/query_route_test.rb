@@ -56,6 +56,9 @@ class QueryRouteTest < ReporterTestCase
     assert_transport report, "IPQS", "direct_fallback", "tls_error"
     assert_includes text, "网络备援/TLS 握手失败"
     refute_includes text, "网络备援/可用"
+    # The direct fallback was the second try, so no same-route TLS retry follows.
+    assert_equal [], report.dig("Query", "TransportRetry")
+    refute_includes text, "重试一次"
   end
 
   # The retry decision is query_route.zsh's alone, so its matrix runs in one

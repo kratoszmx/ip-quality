@@ -45,6 +45,16 @@ runtime dependency:
   and visitor/self demos stay on the measured route; quota/auth/certificate and
   response errors do not retry. DB-IP daily-quota responses have an explicit
   status rather than a generic rate-limit label.
+- Added same-route recovery from TLS handshake failures (curl exit 35, no HTTP
+  request sent): an egress-discovery round that failed that way repeats after
+  5 s, at most twice, and each source that failed that way is retried once on
+  the same route and target after 5 s. Every plan discloses them; JSON
+  `Query.TransportRetry` and the terminal list the retried sources and their
+  outcome.
+- The basic-information IP type (原生IP/广播IP, geo-consistent/discrepant) is
+  shown only when both the country and the registered country are known.
+  Upstream labelled an unknown registered country as broadcast, and its `[ == ]`
+  test never ran under zsh, so the terminal line had been missing.
 - Added same-route fallbacks for IP2Location and ipdata. The former reads the
   target-bound JSON example on IP2Location.com; ipdata now uses its official
   free geography API after the October 26 website redesign removed its public
@@ -193,5 +203,5 @@ in this directory or intended for Git history.
 
 `bin/ip-quality` and the reporter modules split from it are a modified version
 of the upstream AGPL-3.0 program. The
-upstream `LICENSE` is preserved verbatim. Redistribution or network service use
-must continue to satisfy the AGPL-3.0 source-availability obligations.
+upstream `LICENSE` is preserved verbatim. Redistribution or network-service use
+of this version carries the AGPL-3.0 source-availability obligations.

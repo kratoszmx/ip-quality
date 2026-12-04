@@ -9,16 +9,16 @@ failed or missing answer is `unknown`, never clean. Shell code runs with
 
 ## Start here
 
-Give the user only the normal interactive, all-source command:
+The user runs the normal interactive, all-source command:
 
 ```text
 cd /Users/zmx/Projects/projects/ipquality && /usr/bin/ruby --disable-gems bin/ip-quality-route --confirm-network-lookup -4
 ```
 
-It asks for direct, one public IP, or a subscription leaf.
-DNS repair and source fallback are automatic; do not ask the user to choose
-presets or diagnostic flags. Everything below is for agents. These commands are
-network-free:
+It asks for direct, one public IP, or a subscription leaf. DNS repair, retries
+and source fallbacks run on their own, so the user needs no presets or
+diagnostic flags; those flags exist for agents. Everything below is for agents.
+These commands are network-free:
 
 ```text
 cd /Users/zmx/Projects/projects/ipquality
@@ -122,28 +122,34 @@ and the API key shared with the reporter.
 [mcp/provider-accounts/AGENTS.md](mcp/provider-accounts/AGENTS.md) owns the
 ipapi/Cloudflare/AbuseIPDB/ipdata accounts and account-free DB-IP/IPWHOIS probes.
 Both are optional for the reporter; start with [MCP.md](MCP.md). Account
-mutations require explicit task intent.
+changes (signup, key import, settings, 2FA) are separate tools that each take a
+literal confirmation argument, so a read or status check cannot change an
+account.
 
-## Safety invariants
+## How the code keeps a run contained
 
-- Run shell code with `/bin/zsh`; never install or invoke a newer Bash. The
-  runner uses `/usr/bin/ruby --disable-gems` and the bundled standard library.
-- Runtime installs nothing and executes no downloaded shell/CLI program. The
+- Shell code targets macOS `/bin/zsh` and the runner `/usr/bin/ruby
+  --disable-gems` with its bundled standard library, so a run needs only the
+  base system plus `curl` and `jq`. The upstream Bash 4 code was ported to zsh
+  for this reason ([UPSTREAM.md](UPSTREAM.md#local-modifications)).
+- Runtime installs nothing and runs no downloaded shell/CLI program. The
   optional DB-IP browser renders the official public page under myutils' target
-  and lifecycle guards. MCP dependencies
-  come only from the reviewed `mcp/package-lock.json`, restored with
-  `npm ci --offline --ignore-scripts` in `mcp/`.
-- Default invocations stay network-free. Only the exact
-  `--confirm-network-lookup` flag authorizes provider, DNS or TCP queries; each
-  source sees the tested egress IP, so keep sources named and disclosed.
-- Never activate, reload, restart or rewrite live Clash/Mihomo state. An exact
-  leaf runs in a private temporary Mihomo; see [SERVICES.md](SERVICES.md).
-- No report upload, telemetry, advertisements or fetched executable
-  configuration. Runtime reference data stays vendored with provenance.
-- Reports, keys, cookies, proxy credentials and account data stay out of Git.
-  Credentials are data-only private files, never command arguments.
-- The reporter keeps no persistent cache. Clash Verge caches are read-only
-  inputs; only owned temporary workspaces are cleaned up.
+  and lifecycle guards. MCP dependencies come from the reviewed
+  `mcp/package-lock.json`, restored with `npm ci --offline --ignore-scripts` in
+  `mcp/`.
+- Without the exact `--confirm-network-lookup` flag, both entrypoints validate
+  options and print a plan and nothing else. Each source sees the tested egress
+  IP, which is why the plan names every selected source and each fallback.
+- The runner reads the Clash Verge cache read-only and runs an exact leaf in a
+  private temporary Mihomo on loopback, so testing a node leaves the user's live
+  Clash selection and connections as they were; see [SERVICES.md](SERVICES.md).
+- The code has no report upload, telemetry, advertisements or fetched
+  executable configuration. Reference data is vendored with provenance.
+- `.gitignore` keeps reports, keys, cookies, proxy credentials and account data
+  out of Git. Keys are read from data-only private files and reach curl on
+  standard input, so they appear in no process list, shell history or report.
+- The reporter keeps no persistent cache. Clash Verge caches are inputs only;
+  cleanup touches only the run's own temporary workspaces.
 
 ## Measurement model
 
@@ -154,17 +160,21 @@ system route. DNSBL concurrency is 1–50.
 
 ## Development workflow
 
-- Tests stay offline: no external DNS, HTTP, mail, SSH, browser, proxy or paid
-  route. Every new provider gets a sanitized fixture and parser contract. See
+- The suites run offline: tripwire `curl`/`dig`/`nc`/`ssh` commands and
+  sanitized fixtures stand in for providers, which keeps results deterministic,
+  spends no quota and lets the weekly run work without network. Each provider
+  has a fixture and a parser contract; see
   [TESTING.md](TESTING.md#writing-tests-that-last).
 - Validate with `/bin/zsh -f scripts/test-offline`; a fixture pass does not
-  establish provider availability or real-node connectivity.
-- Reuse shared helpers only where caller semantics match; source schemas,
-  labels and lifecycle state stay with their owners. A runtime change bumps
-  `script_version` in `bin/ip-quality`.
+  establish provider availability or real-node connectivity. That takes a
+  confirmed live run.
+- Shared helpers in `common/` serve callers whose semantics match; source
+  schemas, labels and lifecycle state live with their owners. A runtime change
+  bumps `script_version` in `bin/ip-quality`.
 - After validating, update the HANDOFF status (current state only; each lane
   replaces only its own entry), commit on `main`, push to both GitHub remotes
   (`github-kratoszmx` → `kratoszmx/ip-quality`, `github-kratosbackup` →
   `kratosbackup/ipquality`) and read them back.
-- Preserve the AGPL-3.0 license and provenance in `UPSTREAM.md`. This directory
-  is the worktree root; no nested Git metadata.
+- The AGPL-3.0 license and provenance are recorded in `UPSTREAM.md`; a material
+  runtime change adds its line there. This directory is the worktree root with
+  the only `.git`.
