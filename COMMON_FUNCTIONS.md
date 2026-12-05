@@ -15,16 +15,21 @@ functions print without a trailing newline.
 | `common/terminal.zsh` | All provider adapters (progress), `report/`, `bin/ip-quality` | ANSI cleanup and stderr progress lines |
 | `common/location.zsh` | Check.Place/MaxMind and IPinfo adapters | Coordinate DMS text and Check.Place map links |
 | `common/network_environment.rb` | Direct route command, isolated Mihomo session | Child-process overrides removing inherited proxies |
-| `mcp/common/shared-cookies.mjs` | IPQS dashboard/auth HTTP reads, provider-account `readHttpAccount` | `withSharedCookies(url, proxyServer, operation, dependencies?)`: one APIRequestContext with the shared Chrome profile's cookies for `url`, then the cookies the response set, changed or removed go back to that profile; `changedCookies(before, after, host)` is the pure diff. No authentication claim |
+| `mcp/common/shared-cookies.mjs` | IPQS dashboard/auth HTTP reads (`readDashboardHtml`), provider-account `readHttpAccount` | `withSharedCookies(url, proxyServer, operation, dependencies?)`: one APIRequestContext with the shared Chrome profile's cookies for `url`, then the cookies the response set, changed or removed go back to that profile; `readWithSharedCookies(options, proxyServer, dependencies?)` is that exchange around one `requestBinaryWithBrowserContext` read whose options (URL, headers, redirect/size/status limits) the caller owns; `changedCookies(before, after, host)` is the pure diff. No authentication claim |
+| `mcp/common/shared-chrome.mjs` | IPQS `browser.ts` page flows, provider-account `withSession` | `withSharedChromeTab({visible, page}, operation)`: `operation(page)` on a tab of the one dedicated Chrome on the shared profile; `page` is `own` (default), `retain` (keep the hidden tab) or `current` (continue on it), `visible` opens a window instead. Callers own leases and which flow may continue a kept tab |
+| `mcp/common/receipts.mjs` | IPQS TOTP enrollment; provider-account signup, Cloudflare token creation, TOTP enrollment and recovery view | `reserveAttempt(file, message, details?)`: write the private one-submit receipt `{attemptedAt, ...details}` before a submission that must never repeat; an existing receipt throws `message` |
 
 Every account login of both MCPs lives in the shared Chrome profile, the text
 browser's saved profile (owner decision 2026-11-21). The helper calls myutils
 `readSharedChromeCookies`/`writeSharedChromeCookies` directly; its caller selects
 the URL and proxy and verifies the live account. Pages are tabs of the one
-dedicated Chrome on that profile (`withDedicatedChrome` with
-`sharedChromeRuntime`, `@myutils/web-text`), which owns its lifetime, hidden
-targets and idle close. Provider selectors and login/2FA rules stay in their
-respective MCP packages.
+dedicated Chrome on that profile (`withSharedChromeTab`, over myutils
+`withDedicatedChrome` with `sharedChromeRuntime`), which owns its lifetime,
+hidden targets and idle close. Provider selectors, login/2FA rules, receipt
+paths and messages stay in their respective MCP packages. The IPQS TypeScript
+package loads these modules with `src/config.ts:importCommon(name)`, which
+resolves `../common/` from the package root so both `src/` and the compiled
+`dist/` find them.
 
 ## zsh provider values (`provider_values.zsh`)
 

@@ -98,9 +98,24 @@ The full offline suite passed: 152 reporter cases / 4,410 assertions, 36 IPQS
 and 67 provider-account cases. Private live receipts and validation:
 `reports/verification-20261119/` and `reports/ipapi-login-policy-20261119/`.
 
-### Shared helpers, tests and docs — 2026-12-04; wincn TLS retry — 2026-11-27
+### Shared helpers, tests and docs — 2026-12-05; wincn TLS retry — 2026-11-27
 
-Reporter `v2026-12-04-standalone.64`. Two linked sessions did this round in
+`v2026-12-05-standalone.65` (round 2, MCP and runner only; reporter
+behavior unchanged): `mcp/common/receipts.mjs` (`reserveAttempt`, the one-submit
+receipt) and `mcp/common/shared-chrome.mjs` now serve both MCP packages, and
+the route runner shares its plan lines and direct-route setup. IPQS 2FA
+enrollment now checks the saved seed and backup code before writing either,
+so a conflict can no longer leave a new backup code beside an old seed (no
+test yet: enrollment always writes the real `secrets/accounts/ipqs`). New
+offline tests cover the runner lifecycle (Mihomo never listening, TERM then
+KILL, stale workspaces, exit codes) and more MCP paths. Offline suite on
+`.65`: 152 reporter cases / 4,320 assertions, 39 IPQS, 146 provider-account.
+Still untested: IPQS `browser.ts`/`totp.ts`, AbuseIPDB open/status, the
+`login.mjs` page callback, and DB-IP's browser path. The provider-account
+suite costs about 20% more CPU than before (9.4 s vs 7.8 s, measured under
+heavy load).
+
+Round 1, `v2026-12-04-standalone.64`. Two linked sessions did this round in
 one checkout, each owning its own files, and the lane owner reviewed and
 committed. Runtime (opus-2): `provider_http_get` in `common/http_request.zsh`
 replaces the bounded GET copies (a follow-up in `.64` moved IPinfo, ipapi's

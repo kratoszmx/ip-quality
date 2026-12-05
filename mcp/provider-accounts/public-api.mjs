@@ -1,8 +1,7 @@
 import { isRecord } from '@myutils/value-shapes';
-import { Agent } from 'node:https';
 import { isIP } from 'node:net';
 import { requestHttpRead } from '@myutils/http-read';
-import { accountNetworkOptions } from './policy.mjs';
+import { httpFailure, withAccountAgent } from './policy.mjs';
 
 const target = '1.1.1.1';
 const sources = Object.freeze({
@@ -48,35 +47,33 @@ export async function verifyPublicProvider(provider, confirmation, request = req
   const source = sources[provider];
   const selfDemo = provider === 'dbip' && surface === 'public_demo';
   const metadata = { provider, surface, target: selfDemo ? 'request_egress' : target, requiresAccount: false, twoFactor: 'not_applicable_no_account', documentedDailyQuota: surface === 'free_api' ? source.dailyQuota : null, documentation: surface === 'free_api' ? source.documentation : source.website, riskScoreAvailable: false, riskLabelAvailable: false, riskFactorsAvailable: false };
-  const proxy = accountNetworkOptions().proxyServer;
-  const agent = new Agent({ proxyEnv: proxy ? { https_proxy: proxy } : {} });
-  try {
-    const headers = surface === 'public_demo' ? { 'user-agent': demoUserAgent, accept: '*/*', origin: new URL(source.website).origin, referer: source.website,
-      ...(provider === 'ipwhois' ? { 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' } : {}) } : undefined;
-    const options = { agent, headers, maxBytes: 65536, timeoutMs: 10000, maxRedirects: 0 };
-    let url = surface === 'free_api' ? source.url : source.demo;
-    if (selfDemo) {
-      const page = await request({ ...options, url, maxBytes: 262144 });
-      if (page.status !== 200) return { ...metadata, usable: false, status: page.status === 429 ? 'rate_limited' : `http_${page.status}` };
-      const guestKey = page.body.toString('utf8').match(/data-api-key="([A-Za-z0-9_-]{8,128})"/)?.[1];
-      if (!guestKey) return { ...metadata, usable: false, status: 'invalid_response' };
-      url = `https://api.db-ip.com/v2/${guestKey}/self?convertCurrencies`;
-    }
-    const response = await request({ ...options, url });
-    if (response.status !== 200) return { ...metadata, usable: false, status: response.status === 429 ? 'rate_limited' : `http_${response.status}` };
-    if (!/^application\/(?:json|[a-z0-9.-]+\+json)(?:;|$)/i.test(response.contentType ?? response.headers?.['content-type'] ?? '')) return { ...metadata, usable: false, status: 'invalid_response' };
-    let body; try { body = JSON.parse(response.body.toString('utf8')); } catch { return { ...metadata, usable: false, status: 'invalid_response' }; }
-    const error = body;
-    if (isRecord(error) && ((provider === 'dbip' && (error.errorCode === 'OVER_QUERY_LIMIT' || (typeof error.error === 'string' && /over query limit|maximum number of queries/i.test(error.error)))) ||
-        (provider === 'ipwhois' && error.success === false && typeof error.message === 'string' && /rate limit|too many requests/i.test(error.message)))) {
-      const daily = provider === 'dbip' && typeof error.error === 'string' && /maximum number of queries per day/i.test(error.error);
-      return { ...metadata, usable: false, status: daily ? 'daily_quota_exhausted' : 'rate_limited' };
-    }
-    const expected = selfDemo ? (typeof body?.ipAddress === 'string' && isIP(body.ipAddress) ? body.ipAddress : null) : target;
-    const observation = expected ? publicProviderObservation(provider, body, expected, surface) : null;
-    return { ...metadata, usable: observation !== null, status: observation ? 'ok' : 'invalid_response',
-      ...(observation ? { observation, riskLabelAvailable: observation.threatLevel != null,
-        riskFactorsAvailable: Object.values(observation.security ?? {}).some(value => typeof value === 'boolean') } : {}) };
-  } catch { return { ...metadata, usable: false, status: 'network_error' }; }
-  finally { agent.destroy(); }
+  return withAccountAgent(async agent => {
+    try {
+      const headers = surface === 'public_demo' ? { 'user-agent': demoUserAgent, accept: '*/*', origin: new URL(source.website).origin, referer: source.website,
+        ...(provider === 'ipwhois' ? { 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' } : {}) } : undefined;
+      const options = { agent, headers, maxBytes: 65536, timeoutMs: 10000, maxRedirects: 0 };
+      let url = surface === 'free_api' ? source.url : source.demo;
+      if (selfDemo) {
+        const page = await request({ ...options, url, maxBytes: 262144 });
+        if (page.status !== 200) return { ...metadata, ...httpFailure(page.status) };
+        const guestKey = page.body.toString('utf8').match(/data-api-key="([A-Za-z0-9_-]{8,128})"/)?.[1];
+        if (!guestKey) return { ...metadata, usable: false, status: 'invalid_response' };
+        url = `https://api.db-ip.com/v2/${guestKey}/self?convertCurrencies`;
+      }
+      const response = await request({ ...options, url });
+      if (response.status !== 200) return { ...metadata, ...httpFailure(response.status) };
+      if (!/^application\/(?:json|[a-z0-9.-]+\+json)(?:;|$)/i.test(response.contentType ?? response.headers?.['content-type'] ?? '')) return { ...metadata, usable: false, status: 'invalid_response' };
+      let body; try { body = JSON.parse(response.body.toString('utf8')); } catch { return { ...metadata, usable: false, status: 'invalid_response' }; }
+      if (isRecord(body) && ((provider === 'dbip' && (body.errorCode === 'OVER_QUERY_LIMIT' || (typeof body.error === 'string' && /over query limit|maximum number of queries/i.test(body.error)))) ||
+          (provider === 'ipwhois' && body.success === false && typeof body.message === 'string' && /rate limit|too many requests/i.test(body.message)))) {
+        const daily = provider === 'dbip' && typeof body.error === 'string' && /maximum number of queries per day/i.test(body.error);
+        return { ...metadata, usable: false, status: daily ? 'daily_quota_exhausted' : 'rate_limited' };
+      }
+      const expected = selfDemo ? (typeof body?.ipAddress === 'string' && isIP(body.ipAddress) ? body.ipAddress : null) : target;
+      const observation = expected ? publicProviderObservation(provider, body, expected, surface) : null;
+      return { ...metadata, usable: observation !== null, status: observation ? 'ok' : 'invalid_response',
+        ...(observation ? { observation, riskLabelAvailable: observation.threatLevel != null,
+          riskFactorsAvailable: Object.values(observation.security ?? {}).some(value => typeof value === 'boolean') } : {}) };
+    } catch { return { ...metadata, usable: false, status: 'network_error' }; }
+  });
 }

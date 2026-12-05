@@ -19,6 +19,7 @@ module IpQuality
     REPORTER = File.expand_path("../bin/ip-quality", __dir__).freeze
     CLEANUP_SIGNALS = %w[HUP TERM].freeze
     REPORTER_STOP_TIMEOUT_SECONDS = 3
+    START_GATE = "  start gate: add --confirm-network-lookup"
     # Fixed menu entries precede cached subscriptions; numbering derives from this list.
     FIXED_ROUTES = [
       [:direct, "Direct IP reputation report (system IPv4 route)"],
@@ -72,14 +73,9 @@ module IpQuality
         return 0
       end
 
-      if @direct
-        configure_direct_route!
-        return run_direct_route
-      end
-
-      source = load_selected_source
+      source = @direct ? :direct : load_selected_source
       if source == :direct
-        configure_direct_route!
+        @family ||= "-4"
         return run_direct_route
       end
       if source == :specific_ip
@@ -335,9 +331,13 @@ module IpQuality
       @stdout.puts "  fallback disclosure: the same provider also sees the system-route egress; IPQS uses AliDNS HTTPS resolution (hostname only, no key or target)"
       @stdout.puts "  TLS handshake failure (no HTTP request sent): egress discovery repeats its round after 5 s, at most twice; a failed source is retried once on the same leaf and IP after 5 s"
       @stdout.puts "  selected sources: #{@sources}; fallbacks stay on the selected leaf unless stated"
+      print_reputation_sources(explicit_target: false)
+      @stdout.puts START_GATE
+    end
+
+    def print_reputation_sources(explicit_target:)
       @stdout.puts "  reputation sources:"
-      @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: false)
-      @stdout.puts "  start gate: add --confirm-network-lookup"
+      @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: explicit_target)
     end
 
     def print_direct_plan
@@ -355,9 +355,8 @@ module IpQuality
         @stdout.puts "  runtime: reporter only; no temporary Mihomo process"
         @stdout.puts "  reporter scope: reputation only; providers receive the explicit target"
         @stdout.puts "  TLS handshake failure (no HTTP request sent): that source is retried once on the same route and target after 5 s"
-        @stdout.puts "  reputation sources:"
-        @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: true)
-        @stdout.puts "  start gate: add --confirm-network-lookup"
+        print_reputation_sources(explicit_target: true)
+        @stdout.puts START_GATE
         return
       end
       @stdout.puts "Direct reputation route plan (no network access has occurred)"
@@ -367,14 +366,9 @@ module IpQuality
       @stdout.puts "  reporter scope: reputation only"
       @stdout.puts "  measurement boundary: current system route only; no subscription leaf is claimed"
       @stdout.puts "  TLS handshake failure (no HTTP request sent): egress discovery repeats its round after 5 s, at most twice; a failed source is retried once on the same route and target after 5 s"
-      @stdout.puts "  reputation sources:"
-      @stdout.puts SourceCatalog.disclosure_lines(@sources, explicit_target: false)
+      print_reputation_sources(explicit_target: false)
       @stdout.puts "  note: an active system-level VPN or TUN can still influence the system route"
-      @stdout.puts "  start gate: add --confirm-network-lookup"
-    end
-
-    def configure_direct_route!
-      @family ||= "-4"
+      @stdout.puts START_GATE
     end
 
     def ip_version
@@ -393,17 +387,11 @@ module IpQuality
         return 0
       end
 
-      if @specific_ip
-        @stderr.puts "[route-runner] Inspecting specific IP #{@specific_ip} through provider target parameters over the current system route; no Mihomo process is started."
-      else
-        @stderr.puts "[route-runner] Testing IP reputation through the current system IPv#{ip_version} route; no Mihomo process is started."
-      end
+      @stderr.puts(@specific_ip ?
+        "[route-runner] Inspecting specific IP #{@specific_ip} through provider target parameters over the current system route; no Mihomo process is started." :
+        "[route-runner] Testing IP reputation through the current system IPv#{ip_version} route; no Mihomo process is started.")
       result = run_reporter(NetworkEnvironment.without_proxy_variables, reporter_command)
-      if @specific_ip
-        @stderr.puts "[route-runner] Specific-IP report finished; live Clash state was unchanged."
-      else
-        @stderr.puts "[route-runner] Direct reputation report finished; live Clash state was unchanged."
-      end
+      @stderr.puts "[route-runner] #{@specific_ip ? "Specific-IP" : "Direct reputation"} report finished; live Clash state was unchanged."
       exit_code(result)
     end
 

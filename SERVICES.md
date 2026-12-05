@@ -10,28 +10,49 @@ weekly offline test, outside this repository.
 | Mode | Processes and lifetime |
 | --- | --- |
 | Reporter; direct or specific-IP runner route | Runs `bin/ip-quality` once; starts no Mihomo |
-| DB-IP daily-limit recovery in an IPv4 egress report | One Node process imports myutils/web-text and reads the exact public IP page in fresh hidden Chrome; 30-second read budget, operation lease 19606 and dynamic loopback CDP; closes on completion/cancellation |
+| DB-IP daily-limit recovery in an IPv4 egress report | One Node process imports myutils/web-text and reads the exact public IP page in a fresh hidden Chrome (CDP 19607, operation lease 19606, 30-second read budget); the browser closes on completion or cancellation |
 | Exact-leaf plan or name listing | Reads local inputs only |
 | `--config-test-only` | Runs Mihomo with `-t` on a rendered private profile, then exits; no listener or lookup |
 | Confirmed exact-leaf report | Starts a private Mihomo on a random `127.0.0.1` port, verifies it owns the listener, runs the reporter through it, then stops it |
-| `mcp/ipqs` | Stdio server; auth checks use HTTP. Dashboard/login tools use owned native hidden Chrome on a dynamic loopback CDP port |
-| `mcp/provider-accounts` | Stdio server; account reads use HTTP. Explicit login/setup tools retain owned native hidden Chrome on dynamic loopback ports; operation leases remain 19603/19604/19605 |
+| `mcp/ipqs` | Stdio server. Auth checks and default dashboard text use HTTP; login, controls and setting changes use hidden tabs of the shared Chrome, one browser operation at a time |
+| `mcp/provider-accounts` | Stdio server. Account reads use HTTP; login, signup and setup tools use hidden tabs of the shared Chrome under per-provider operation leases 19603/19604/19605 |
 
-Ctrl-C, HUP or TERM stops the runner, its reporter and its owned Mihomo; success,
-failure and handled interruption remove the private workspace. A later run
-scavenges a workspace left by a dead owner and keeps live-owner workspaces and
-`-o` reports. Lifecycle code: `bin/ip-quality-route` and
-`runner/isolated_mihomo_session.rb`. The installed Clash Verge service, active
-profile and subscription cache are external; this project never starts, stops,
-reloads or rewrites them.
+## Exact-leaf Mihomo lifecycle
+
+`runner/isolated_mihomo_session.rb` owns the private Mihomo;
+`runner/process_group.rb` stops it.
+
+- **Workspace.** Each session makes a `0700` directory named
+  `ip-quality-leaf-<pid>-*` with an owner marker (`.ipquality-owner-pid`). It
+  goes under `~/tmp/work/infrastructure/network` when that is a real directory
+  owned by the user with no group or other access, otherwise under the system
+  temporary directory, so a shared scratch area with loose permissions never
+  holds a rendered profile.
+- **Start.** Mihomo runs in its own process group on a random loopback port and
+  gets 10 seconds to listen. The runner accepts the port only when `lsof`
+  shows that process owns the listener; a Mihomo that exits or never owns the
+  port gets a fresh port, up to 5 attempts, then the run fails without
+  reporting.
+- **Stop.** TERM goes to the whole process group, so Mihomo's children stop
+  too; a group still alive after 3 seconds gets KILL. The reporter child is
+  stopped the same way when the runner receives Ctrl-C, HUP or TERM.
+- **Cleanup.** Success, failure and handled interruption remove the workspace.
+  A later session removes a leftover workspace only when it is a real `0700`
+  directory owned by the user and its recorded owner process is gone; a live
+  owner, a loose mode, an unreadable marker or a symlink leave the entry as it
+  is. `-o` reports live elsewhere and are never touched.
+
+The installed Clash Verge service, active profile and subscription cache are
+external inputs; the runner reads them and never starts, stops, reloads or
+rewrites them.
 
 DB-IP's optional browser uses an owned temporary profile under the system
-temporary directory, no saved login/cookies, no persistent cache and no GUI.
-The shared worker owns browser/profile cleanup; the provider accepts the label
-only when cleanup is confirmed. It removes only its empty temporary parent.
-An unverified cleanup leaves the observation unknown. It preserves the HTTPS
-proxy selected by the runner, or explicitly disables proxies for direct mode.
-Unsupported interface/bypass settings and IPv6 targets skip this fallback.
+temporary directory, no saved login or cookies, no persistent cache and no
+window. The shared worker owns browser and profile cleanup; the provider accepts
+the label only when cleanup is confirmed and leaves the observation unknown
+otherwise. It keeps the HTTPS proxy the runner selected, or disables proxies
+for direct mode. Unsupported interface or bypass settings and IPv6 targets skip
+this fallback.
 
 ## Account MCP start and stop
 
@@ -40,33 +61,32 @@ Unsupported interface/bypass settings and IPv6 targets skip this fallback.
 | IPQS | `npm --prefix mcp/ipqs run build` | `npm --prefix mcp/ipqs start` | `npm --prefix mcp/ipqs run check` |
 | Provider accounts | None | `npm --prefix mcp/provider-accounts start` | `npm --prefix mcp/provider-accounts test` |
 
-Every page is a hidden tab of the one dedicated Chrome on the shared profile,
-the text browser's saved profile, which holds these accounts' logins (since
-2026-11-21). myutils starts that Chrome hidden when none runs (macOS GUI session
-only; elsewhere the launch is refused and reported as browser unavailable) and
-closes it after 30 idle minutes; neither MCP launches or stops a Chrome of its own.
+Every page is a tab of the one dedicated Chrome on the shared profile (the text
+browser's saved profile, CDP 19551), which holds these accounts' logins.
+myutils starts that Chrome hidden when none runs and its idle watcher closes it
+after 30 minutes without use; neither MCP launches or stops a Chrome of its own.
+The launch works only in the owner's macOS GUI session; elsewhere myutils
+refuses it and the MCPs report the browser as unavailable, not as logged out
+([why](MCP.md#saved-login-protection)).
 
-- IPQS `ipqs_close_browser` releases the tab this server kept and its attachment;
-  `auth:check` opens no page. Dashboard control reads close their own tab.
+- IPQS `ipqs_close_browser` releases the tab this server kept and its
+  attachment; `auth:check` opens no page. Dashboard control reads close their
+  own tab.
 - `provider_account_close_browsers` releases the provider server's kept tab.
   Multi-step setup tools continue on the tab the opening call kept, for the same
-  provider, until it is released or closes after 30 idle minutes. Server
-  shutdown releases it too.
-- A window of the same Chrome opens only through an explicitly requested
-  `visible=true` or the manual IPQS login script. No failed HTTP or hidden
-  operation opens a window automatically.
+  provider, until it is released, server shutdown releases it, or the Chrome
+  closes when idle.
+- A window of the same Chrome opens only for `visible=true` or the manual IPQS
+  login script; no failed HTTP or hidden operation opens one.
 - The former per-MCP profiles and session files (`mcp/ipqs/.state/`,
-  `mcp/provider-accounts/.state/`) stay on disk untouched as rollback data until
-  a separate deletion; nothing starts a browser on them.
+  `mcp/provider-accounts/.state/`) stay on disk as rollback data; no code reads
+  them or starts a browser on them.
 
-An explicitly requested manual-account handoff may instead use myutils
-`openRealChrome` with a dedicated persistent profile and no CDP. The user owns
-that visible browser's remaining lifetime. The October 27 ipapi registration
-profile is listed in [CREDENTIALS.md](CREDENTIALS.md#account-mcp-files); its GUI
-process was closed after activation on October 28. Retaining a profile alone
-proves neither signup nor authentication. Persistent-profile recovery runs with
-myutils' `requireUserKeychainSession` protection, the guard that prevents the
-cookie loss described in the [saved-login audit](MCP.md#saved-login-protection).
+A manual signup that a site refuses in an automated browser can run in
+myutils `openRealChrome` on a dedicated persistent profile without CDP; the
+owner closes that window. Its profile is listed in
+[CREDENTIALS.md](CREDENTIALS.md#account-mcp-files), and keeping the profile
+proves neither signup nor authentication.
 
 ## External weekly check
 
@@ -76,13 +96,8 @@ cookie loss described in the [saved-login audit](MCP.md#saved-login-protection).
 
 The schedule belongs to `/Users/zmx/Projects/supervisor`
 (`supervisor/integrations/testing.py`); check it with `inventory` there. No IPQS
-account probe or API-expiry check is scheduled for this project; the manual
-probes in [MCP.md](MCP.md) are not monitoring.
-
-The finite IPQS support-reply watch `mail.ipqs-tls-reply-20261026` ended: on
-2026-11-19 `mail-watch status` reported `replied` (reply found 2026-11-02 09:00
-HKT), so nothing project-related is still watched. See the
-[IPQS support record](mcp/ipqs/SUPPORT-TLS-20261010.md).
+account probe, API-expiry check or mail watch is scheduled for this project; the
+manual probes in [MCP.md](MCP.md) are not monitoring.
 
 ## Health checks
 

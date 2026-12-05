@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 import { SYSTEM_PROXY_SERVER } from "@myutils/web-text/browser-options";
@@ -17,6 +17,12 @@ function findPackageRoot(startDir: string) {
 
 export const ROOT = findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
 export const REPO_ROOT = path.resolve(ROOT, "../..");
+
+// A module both account MCPs share. It lives outside this package, so the
+// source and the compiled dist/ both locate it from the package root.
+export function importCommon(name: string): Promise<any> {
+  return import(pathToFileURL(path.join(ROOT, "../common", name)).href);
+}
 export const IPQS_ORIGIN = "https://www.ipqualityscore.com";
 export const IPQS_API_BASE = `${IPQS_ORIGIN}/api/json`;
 export const DEFAULT_API_KEY_FILE = path.join(REPO_ROOT, "secrets", "ipqs");

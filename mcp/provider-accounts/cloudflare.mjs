@@ -1,17 +1,15 @@
-import path from 'node:path';
-import { Agent } from 'node:https';
 import { requestHttpRead } from '@myutils/http-read';
 import { inspectPrivateSecretFile, readPrivateSecretFile, writePrivateSecretFile } from '@myutils/secret-file';
 import { withLoopbackOperationLease, requestBinaryWithBrowserContext } from '@myutils/browser-session';
-import { SECRETS, withSession, privateAccount } from './accounts.mjs';
-import { accountNetworkOptions, assertAccountOrigin, validApiKey } from './policy.mjs';
+import { withSession, privateAccount } from './accounts.mjs';
+import { API_KEY_POLICY, assertAccountOrigin, jsonBody, secretPath, validApiKey, withAccountAgent } from './policy.mjs';
 import { cloudflareIdentity, cloudflareApiUsable, intelReadPolicy } from './cloudflare-policy.mjs';
+import { reserveAttempt } from '../common/receipts.mjs';
 
 const ORIGIN = 'https://dash.cloudflare.com';
-export const keyPath = path.join(SECRETS, 'cloudflare_token');
-export const accountPath = path.join(SECRETS, 'cloudflare_account_id');
-export const statePath = name => path.join(SECRETS, 'accounts/cloudflare', name);
-export const keyPolicy = { minBytes: 8, maxBytes: 256, validate: validApiKey };
+export const keyPath = secretPath('cloudflare_token');
+export const accountPath = secretPath('cloudflare_account_id');
+export const statePath = name => secretPath('accounts', 'cloudflare', name);
 export const accountPolicy = { minBytes: 32, maxBytes: 32, validate: value => /^[a-f0-9]{32}$/.test(value) };
 
 export async function identityOnPage(page) {
@@ -21,11 +19,8 @@ export async function identityOnPage(page) {
     url: `${ORIGIN}/api/v4/user`, headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' },
     timeoutMs: 15000, maxRedirects: 0, maxResponseBytes: 131072, readBodyForStatuses: [200],
   });
-  let body;
-  if (/^application\/json\b/i.test(response.contentType || '')) { try { body = JSON.parse(response.body.toString('utf8')); } catch { /* unconfirmed */ } }
-  return cloudflareIdentity(response.status, body, account.email);
+  return cloudflareIdentity(response.status, jsonBody(response.contentType, response.body), account.email);
 }
-
 
 async function reviewedPolicy(page, accountId) {
   assertAccountOrigin('cloudflare', page.url());
@@ -77,8 +72,7 @@ export async function createCloudflareToken(confirmation) {
       if (route.request().method() === 'POST' && intelReadPolicy(payload, accountId, permissionId)) await route.continue();
       else await route.abort('blockedbyclient');
     };
-    const receipt = await writePrivateSecretFile(statePath('token-creation-attempt.json'), JSON.stringify({ attemptedAt: new Date().toISOString(), permission: 'Intel Read' }));
-    if (receipt.conflict || !receipt.changed) throw new Error('Token creation was already attempted.');
+    await reserveAttempt(statePath('token-creation-attempt.json'), 'Token creation was already attempted.', { permission: 'Intel Read' });
     await page.route(endpoint, guard);
     try {
       const pending = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST', { timeout: 15000 }).catch(() => null);
@@ -89,7 +83,7 @@ export async function createCloudflareToken(confirmation) {
       if (bytes.length > 131072) throw new Error('Unexpected token response size.');
       const body = JSON.parse(bytes.toString('utf8'));
       if (body.success !== true || !validApiKey(body.result?.value) || !intelReadPolicy(body.result, accountId, permissionId)) throw new Error('Token response did not match the reviewed policy.');
-      const saved = await writePrivateSecretFile(keyPath, body.result.value, keyPolicy);
+      const saved = await writePrivateSecretFile(keyPath, body.result.value, API_KEY_POLICY);
       if (saved.conflict) throw new Error('The local token changed concurrently.');
       return { provider: 'cloudflare', created: true, saved: true, permission: 'Intel Read', apiUsabilityVerified: false };
     } finally { await page.unroute(endpoint, guard); }
@@ -99,14 +93,11 @@ export async function createCloudflareToken(confirmation) {
 export async function verifyCloudflareApi(confirmation) {
   if (confirmation !== 'VERIFY_FREE_API') throw new Error('Explicit free API lookup confirmation required.');
   return withLoopbackOperationLease({ port: 19604 }, async () => {
-    const key = await readPrivateSecretFile(keyPath, keyPolicy);
+    const key = await readPrivateSecretFile(keyPath, API_KEY_POLICY);
     const accountId = (await readPrivateSecretFile(accountPath, accountPolicy)).secret;
-    const proxy = accountNetworkOptions().proxyServer;
-    const agent = new Agent({ proxyEnv: proxy ? { https_proxy: proxy } : {} });
-    try {
+    return withAccountAgent(async agent => {
       const response = await requestHttpRead({ url: `https://api.cloudflare.com/client/v4/accounts/${accountId}/intel/ip?ipv4=1.1.1.1`, headers: { Authorization: `Bearer ${key.secret}`, Accept: 'application/json' }, agent, maxBytes: 131072, timeoutMs: 15000, maxRedirects: 0 });
-      let body;
-      if (/^application\/json\b/i.test(response.contentType || '')) { try { body = JSON.parse(response.body.toString('utf8')); } catch { /* unknown */ } }
+      const body = jsonBody(response.contentType, response.body);
       const usable = cloudflareApiUsable(response.status, body, '1.1.1.1');
       const proof = { provider: 'cloudflare', usable, checkedAt: new Date().toISOString(), keyFingerprint: key.fingerprint, accountId };
       const previous = await inspectPrivateSecretFile(statePath('availability.json'));
@@ -115,6 +106,6 @@ export async function verifyCloudflareApi(confirmation) {
       return { provider: 'cloudflare', usable, httpStatus: response.status, lookupsUsed: 1,
         state: usable ? 'free_api_verified' : 'api_unavailable_or_incomplete',
         ...(usable ? { networkContext: true, threatCategories: body.result[0].risk_types?.length ?? null } : { errorCodes: Array.isArray(body?.errors) ? body.errors.map(error => error.code).filter(Number.isInteger).slice(0, 8) : [] }) };
-    } finally { agent.destroy(); }
+    });
   });
 }

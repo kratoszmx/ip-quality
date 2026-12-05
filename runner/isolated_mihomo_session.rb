@@ -300,13 +300,11 @@ module IpQuality
     def reap_if_exited
       return true if @reaped
 
-      waited = Process.waitpid2(@pid, Process::WNOHANG)
-      return false unless waited
-
-      @reaped = true
-      @pid = nil
-      true
-    rescue Errno::ECHILD
+      begin
+        return false unless Process.waitpid2(@pid, Process::WNOHANG)
+      rescue Errno::ECHILD
+        nil # already reaped
+      end
       @reaped = true
       @pid = nil
       true

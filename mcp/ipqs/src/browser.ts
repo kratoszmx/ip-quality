@@ -1,25 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { settleBrowserOperation, waitForEnter } from "@myutils/browser-session";
 import { reserveOneUseRecord, takeOneUseRecord } from "@myutils/one-use-token";
 import { writePrivateSecretFile } from "@myutils/secret-file";
-import { releaseDedicatedChromePages, withDedicatedChrome } from "@myutils/web-text/dedicated-chrome";
-import { sharedChromeCdpPort, sharedChromeProfileDir, sharedChromeRuntime } from "@myutils/web-text/shared-chrome";
-import { chromium, type Page } from "playwright-core";
+import { releaseDedicatedChromePages } from "@myutils/web-text/dedicated-chrome";
+import { sharedChromeCdpPort, sharedChromeProfileDir } from "@myutils/web-text/shared-chrome";
+import type { Page } from "playwright-core";
 
 import { validateIpqsApiCredential } from "./api.js";
 import { inspectIpqsAuthPage, submitIpqsCredentialsOnce } from "./auth.js";
 import {
   DASHBOARD_PAGES,
-  ROOT,
   IPQS_API_KEY_POLICY,
   IPQS_ORIGIN,
   dashboardUrl,
   getApiKeyFile,
   getTimeoutMs,
+  importCommon,
   inspectApiCredential,
   loginUrl,
   summarizeIpqsUrl,
@@ -44,7 +42,14 @@ import { boundedVisibleText } from "./redaction.js";
 import { probeIpqsAccount } from "./account-probe.js";
 import { enrollIpqsTotp, completeIpqsTotp } from "./totp.js";
 
-const { prepareBrowserVerification } = await import(pathToFileURL(path.join(ROOT, "../common/verification.mjs")).href);
+const { prepareBrowserVerification } = await importCommon("verification.mjs");
+// The IPQS login lives only in the shared Chrome profile (the text browser's
+// saved profile). Every page is a tab of the one dedicated Chrome on it: a
+// hidden tab of its own, or with `retain` the tab this server keeps for the
+// next call; `visible` opens a window of that Chrome for the owner.
+const { withSharedChromeTab } = await importCommon("shared-chrome.mjs") as {
+  withSharedChromeTab: <T>(options: { visible?: boolean; page?: "own" | "retain" }, operation: (page: Page) => Promise<T>) => Promise<T>;
+};
 
 interface PendingSettingChange {
   field: string;
@@ -73,19 +78,14 @@ async function withBrowserLease<T>(operation: () => Promise<T>) {
   }
 }
 
-// The IPQS login lives only in the shared Chrome profile (the text browser's
-// saved profile). Every page is a tab of the one dedicated Chrome on it: a
-// hidden tab of its own, or with `retain` the tab this server keeps for the
-// next call; `visible` opens a window of that Chrome for the owner.
-async function withIpqsPage<T>(options: { visible?: boolean; page?: "own" | "retain" }, operation: (page: Page) => Promise<T>) {
-  return withDedicatedChrome(sharedChromeRuntime({ chromium }), {
-    locale: "en-US", window: options.visible ? "shown" : "hidden",
-    deadline: Date.now() + 60_000, page: options.page ?? "own",
-  }, (_session, page) => operation(page));
+// Navigate a tab to one IPQS page and prepare normal checkbox verification there.
+async function gotoVerified(page: Page, url: string) {
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
+  return prepareBrowserVerification(page, IPQS_ORIGIN);
 }
 
 async function withDashboardSession<T>(pageName: DashboardPageName, operation: (page: Page) => Promise<T>) {
-  return withBrowserLease(() => withIpqsPage({}, async (page) => {
+  return withBrowserLease(() => withSharedChromeTab({}, async (page) => {
     await page.goto(dashboardUrl(pageName), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
     return operation(page);
   }));
@@ -190,9 +190,8 @@ export async function localStatus() {
 }
 
 export async function startInteractiveLogin(visible = false) {
-  return withBrowserLease(() => withIpqsPage({ visible, page: "retain" }, async (page) => {
-    await page.goto(loginUrl(), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
-    const verification = await prepareBrowserVerification(page, IPQS_ORIGIN);
+  return withBrowserLease(() => withSharedChromeTab({ visible, page: "retain" }, async (page) => {
+    const verification = await gotoVerified(page, loginUrl());
     return {
       opened: true,
       backend: visible ? "shared-chrome-window" : "shared-chrome-hidden-tab",
@@ -211,7 +210,7 @@ export async function loginWithSavedCredentials(options: {
     throw new Error("IPQS saved-credential login requires explicit task-level authorization.");
   }
   const keep = options.keepBrowser !== false;
-  return withBrowserLease(() => withIpqsPage({ page: keep ? "retain" : "own" }, async (page) => {
+  return withBrowserLease(() => withSharedChromeTab({ page: keep ? "retain" : "own" }, async (page) => {
     await page.goto(dashboardUrl("home"), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
     let status = await inspectIpqsAuthPage(page);
     let credentialsRead = false;
@@ -219,8 +218,7 @@ export async function loginWithSavedCredentials(options: {
     let submissions = { email: 0, password: 0 };
 
     if (!status.authenticated) {
-      await page.goto(loginUrl(), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
-      await prepareBrowserVerification(page, IPQS_ORIGIN);
+      await gotoVerified(page, loginUrl());
       status = await inspectIpqsAuthPage(page);
       if (status.stage === "login") {
         const credentials = await readIpqsCredentials();
@@ -263,9 +261,8 @@ export async function loginWithSavedCredentials(options: {
 }
 
 export async function finishInteractiveLogin(keepBrowser = false) {
-  return withBrowserLease(() => withIpqsPage({ page: keepBrowser ? "retain" : "own" }, async (page) => {
-    await page.goto(dashboardUrl("home"), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
-    await prepareBrowserVerification(page, IPQS_ORIGIN);
+  return withBrowserLease(() => withSharedChromeTab({ page: keepBrowser ? "retain" : "own" }, async (page) => {
+    await gotoVerified(page, dashboardUrl("home"));
     const status = await inspectIpqsAuthPage(page);
     return {
       ...status,
@@ -286,9 +283,8 @@ export async function manualLogin() {
 }
 
 export async function openInteractiveDashboard(pageName: DashboardPageName, visible = false) {
-  return withBrowserLease(() => withIpqsPage({ visible, page: "retain" }, async (page) => {
-    await page.goto(dashboardUrl(pageName), { waitUntil: "domcontentloaded", timeout: getTimeoutMs() });
-    await prepareBrowserVerification(page, IPQS_ORIGIN);
+  return withBrowserLease(() => withSharedChromeTab({ visible, page: "retain" }, async (page) => {
+    await gotoVerified(page, dashboardUrl(pageName));
     const auth = await inspectIpqsAuthPage(page);
     return {
       opened: true,
@@ -582,7 +578,7 @@ export async function applySettingChange(changeId: string) {
     const claim = takeOneUseRecord(pendingSettingChanges, changeId, Date.now());
     if (claim.kind !== "taken") throw new Error("Prepared IPQS setting change is missing or expired.");
     const pending = claim.record;
-    return withIpqsPage({}, async (page) => {
+    return withSharedChromeTab({}, async (page) => {
       await page.goto(dashboardUrl("settings"), {
         waitUntil: "domcontentloaded",
         timeout: getTimeoutMs(),

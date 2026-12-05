@@ -3,11 +3,14 @@
 require_relative "../runner/safe_snapshot"
 require_relative "../runner/text"
 require_relative "support/reporter_test_case"
+require_relative "support/runner_fixtures"
 require "minitest/mock"
-require "timeout"
-require "yaml"
 
+# Runs serially: RouteCommand installs HUP/TERM handlers in this process, and
+# some cases change ENV.
 class RouteRunnerTest < ReporterTestCase
+  include RunnerFixtures
+
   def test_cached_remote_subscription_is_resolved_without_using_the_active_profile
     Dir.mktmpdir("ip-quality-subscription-") do |directory|
       write_clash_verge_fixture(directory)
@@ -56,6 +59,20 @@ class RouteRunnerTest < ReporterTestCase
     end
     refute_match(/media\/AI|DNSBL/, stdout)
     assert_empty stderr
+
+    # The plan names the IPQS DNS policy in force and explains only that one.
+    dns_lines = {
+      "auto" => "Direct IPv4 IPQS automatically uses AliDNS over verified HTTPS; IPv6 keeps system DNS.",
+      "alidns" => "AliDNS DoH receives the IPQS hostname only; system DNS and the chosen route remain unchanged."
+    }
+    %w[auto alidns system].each do |policy|
+      code, stdout, = run_route(policy == "auto" ? ["--direct"] : ["--direct", "--ipqs-dns", policy])
+      assert_equal 0, code, policy
+      assert_includes stdout, "IPQS DNS: #{policy}"
+      dns_lines.each do |name, line|
+        name == policy ? assert_includes(stdout, line, policy) : refute_includes(stdout, line, policy)
+      end
+    end
   end
 
   def test_live_direct_and_specific_ip_routes_clear_proxies_and_forward_report_options
@@ -77,7 +94,10 @@ class RouteRunnerTest < ReporterTestCase
         [%w[--confirm-network-lookup -4 -j -o report.json], "2\n12.217.32.68\n",
          "--confirm-network-lookup --scope reputation -4 -j -o report.json 12.217.32.68",
          ["Specific IP lookup", "Enter one public IP address"],
-         ["Inspecting specific IP 12.217.32.68", "Specific-IP report finished"]]
+         ["Inspecting specific IP 12.217.32.68", "Specific-IP report finished"]],
+        [%w[--direct --confirm-network-lookup -l EN --ipqs-dns system --sources ipinfo,ripestat], "",
+         "--confirm-network-lookup --scope reputation -4 -l en --ipqs-dns system --sources ipinfo,ripestat",
+         [], ["Direct reputation report finished"]]
       ]
       proxies = {"HTTP_PROXY" => "http://127.0.0.1:1", "https_proxy" => "http://127.0.0.1:2",
                  "No_PrOxY" => "fixture.invalid", "IPQUALITY_TEST_ARGUMENTS_FILE" => arguments_file}
@@ -142,6 +162,19 @@ class RouteRunnerTest < ReporterTestCase
       code, _stdout, stderr = run_route(["-4"], stdin: "2\n2001:db8::1\n", app_root: directory)
       assert_equal IpQuality::RouteCommand::EX_USAGE, code
       assert_includes stderr, "conflicts with the selected address family"
+      # Menu answers outside the listed numbers, and a leaf asked to use AliDNS,
+      # which only the system route can (a leaf keeps its proxy's DNS).
+      {
+        [[], "9\n"] => "route selection must be a listed number",
+        [[], "\n"] => "route selection must be a listed number",
+        [%w[--leaf TargetLeaf], "0\n"] => "subscription selection must be a listed number",
+        [["--subscription", "Fixture Remote", "--leaf", "TargetLeaf", "--ipqs-dns", "alidns"], ""] =>
+          "--ipqs-dns alidns requires direct or specific-IP mode"
+      }.each do |(arguments, stdin), message|
+        code, _stdout, stderr = run_route(arguments, stdin: stdin, app_root: directory)
+        assert_equal IpQuality::RouteCommand::EX_USAGE, code, arguments.join(" ")
+        assert_includes stderr, message
+      end
     end
     {
       %w[--direct --leaf TargetLeaf] => "--direct cannot be combined",
@@ -151,12 +184,91 @@ class RouteRunnerTest < ReporterTestCase
       %w[--profile p.yaml --leaf TargetLeaf --config-test-only --confirm-network-lookup] => "mutually exclusive",
       %w[-4 -6] => "-4 and -6 are mutually exclusive",
       %w[--select --direct] => "--select",
-      %w[-l jp] => "unsupported language"
+      %w[-l jp] => "unsupported language",
+      %w[--sources ipinfo,bogus] => "sources must be all, independent, or:",
+      %w[--sources ipinfo,] => "sources must be all, independent, or:",
+      %w[--ipqs-dns doh] => "invalid argument: --ipqs-dns doh"
     }.each do |arguments, message|
       code, stdout, stderr = run_route(arguments)
       assert_equal IpQuality::RouteCommand::EX_USAGE, code, arguments.join(" ")
       assert_includes stderr, message
       assert_empty stdout
+    end
+  end
+
+  # The runner exits with the reporter's own failure code, so callers and the
+  # weekly job see a failed report; a reporter killed by a signal has no exit
+  # code and becomes 1, never success.
+  def test_reporter_exit_status_becomes_the_runner_exit_status
+    Dir.mktmpdir("ip-quality-reporter-status-") do |directory|
+      fake_reporter = File.join(directory, "fake-reporter")
+      { "exit 0" => 0, "exit 40" => 40, "kill -KILL $$" => 1 }.each do |body, expected|
+        File.write(fake_reporter, "#{body}\n")
+        [%w[--direct --confirm-network-lookup], ["--confirm-network-lookup"]].each do |arguments|
+          stdin = arguments.include?("--direct") ? "" : "2\n12.217.32.68\n"
+          code, _stdout, stderr = run_route(arguments, stdin: stdin, reporter_path: fake_reporter)
+          assert_equal expected, code, "#{body}: #{arguments.join(' ')}"
+          assert_match(/(?:Direct reputation|Specific-IP) report finished/, stderr)
+        end
+      end
+    end
+  end
+
+  # Each failure class has its own exit code. A Mihomo path that fails the
+  # owner/mode check stops before any workspace exists (69), and an unexpected
+  # error prints only its class (70), so a message carrying a path or secret
+  # never reaches the terminal.
+  def test_session_and_unexpected_failures_have_distinct_exit_codes
+    Dir.mktmpdir("ip-quality-failure-codes-") do |directory|
+      profile_path = File.join(directory, "profile.yaml")
+      write_private_yaml(profile_path, fixture_document)
+      shared_mihomo = File.join(directory, "shared-mihomo")
+      File.write(shared_mihomo, "#!/bin/zsh\nexit 0\n")
+      File.chmod(0o777, shared_mihomo)
+      [File.join(directory, "missing-mihomo"), shared_mihomo].each do |mihomo|
+        code, stdout, stderr = run_route(["--profile", profile_path, "--leaf", "TargetLeaf", "--mihomo", mihomo,
+                                          "--config-test-only"])
+        assert_equal IpQuality::RouteCommand::EX_UNAVAILABLE, code, File.basename(mihomo)
+        assert_match(/\AERROR: /, stderr)
+        assert_empty stdout
+        assert_empty Dir.glob(File.join(directory, "ip-quality-leaf-*"))
+      end
+
+      failing = ->(*) { raise "token=fixture-secret-placeholder in /private/path" }
+      code, stdout, stderr = IpQuality::SubscriptionCatalog.stub(:new, failing) { run_route(["--list-subscriptions"]) }
+      assert_equal [IpQuality::RouteCommand::EX_SOFTWARE, "", "ERROR: route runner failed safely (RuntimeError).\n"],
+        [code, stdout, stderr]
+    end
+  end
+
+  # Without an injected parent, a leaf workspace goes under the owner's private
+  # ~/tmp/work/infrastructure/network when that directory is a 0700 directory of
+  # this user, and under the system temporary directory when it is shared or
+  # missing.
+  def test_leaf_workspace_prefers_the_owners_private_network_scratch_directory
+    Dir.mktmpdir("ip-quality-temp-parent-") do |directory|
+      home = File.join(directory, "home")
+      private_parent = File.join(home, "tmp", "work", "infrastructure", "network")
+      system_temporary = File.join(directory, "system-tmp")
+      FileUtils.mkdir_p([private_parent, system_temporary])
+      workspace_file = File.join(directory, "workspace")
+      fake_mihomo = File.join(directory, "fake-mihomo")
+      File.write(fake_mihomo, <<~ZSH, perm: 0o700)
+        #!/bin/zsh
+        while (( $# ));do [[ "$1" == -d ]] && print -r -- "$2" > #{workspace_file}; shift;done
+      ZSH
+      profile = IpQuality::ClashLeafProfile.new(
+        IpQuality::ClashLeafProfile::Source.new("fixture", "fixture.yaml", fixture_document)
+      )
+      [[0o700, private_parent], [0o770, system_temporary], [:missing, system_temporary]].each do |mode, expected_parent|
+        mode == :missing ? FileUtils.rm_rf(private_parent) : File.chmod(mode, private_parent)
+        with_environment("HOME" => home, "TMPDIR" => system_temporary) do
+          assert IpQuality::IsolatedMihomoSession.new(profile, "TargetLeaf", mihomo_path: fake_mihomo).configuration_test
+        end
+        used = File.read(workspace_file).strip
+        assert_equal File.realpath(expected_parent), File.realpath(File.dirname(used)), mode.inspect
+        refute File.exist?(used)
+      end
     end
   end
 
@@ -172,6 +284,12 @@ class RouteRunnerTest < ReporterTestCase
       assert_equal 0, code
       ["no network access has occurred", 'source: cached remote subscription "Fixture Remote"',
        "exact leaf: TargetLeaf", "start gate: add --confirm-network-lookup"].each { |text| assert_includes stdout, text }
+      # A leaf name without a subscription asks for the subscription first.
+      code, stdout, = run_route(%w[--leaf TargetLeaf -4], stdin: "1\n", app_root: directory)
+      assert_equal 0, code
+      assert_match(/Cached remote subscriptions:\n  1  Fixture Remote\nSelect one subscription number: /, stdout)
+      assert_includes stdout, "exact leaf: TargetLeaf"
+      refute_includes stdout, "Available test routes:"
       {
         ["--subscription", "Missing", "--list-leaves"] => "no cached remote subscription has that exact name",
         ["--subscription", "Fixture Remote", "--leaf", "Target", "-4"] => "not one exact inline leaf"
@@ -270,185 +388,42 @@ class RouteRunnerTest < ReporterTestCase
     end
   end
 
+  # Profiles and the subscription registry are parsed as plain data: tags,
+  # dates, aliases that loop, non-string keys and broken YAML each stop with
+  # their own message, and the route command maps them to EX_NOINPUT.
   def test_profile_parser_rejects_recursive_aliases_and_non_mapping_roots
     Dir.mktmpdir("ip-quality-profile-parse-") do |directory|
       {
-        "recursive.yaml" => "proxies: &loop [*loop]\n",
-        "non-mapping.yaml" => "- not-a-profile\n"
-      }.each do |filename, contents|
+        "recursive.yaml" => ["proxies: &loop [*loop]\n", "recursive YAML aliases are not supported"],
+        "non-mapping.yaml" => ["- not-a-profile\n", "profile root must be a YAML mapping"],
+        "broken.yaml" => ["proxies: [\n", "profile YAML is not safely parseable: Psych::SyntaxError"],
+        "dated.yaml" => ["created: 2026-12-05\n", "profile YAML is not safely parseable: Psych::DisallowedClass"],
+        "integer-key.yaml" => ["1: one\n", "profile mapping keys must be strings"],
+        "missing.yaml" => [nil, "missing"]
+      }.each do |filename, (contents, message)|
         path = File.join(directory, filename)
-        File.write(path, contents)
-        File.chmod(0o600, path)
+        File.write(path, contents, perm: 0o600) if contents
 
-        error = assert_raises(IpQuality::ClashLeafProfile::Error) do
+        error = assert_raises(IpQuality::ClashLeafProfile::Error, filename) do
           IpQuality::ClashLeafProfile.from_file(path)
         end
-        assert_match(/recursive YAML aliases|root must be a YAML mapping/, error.message)
-      end
-    end
-  end
-
-  def test_configuration_workspace_is_removed_after_success_and_failure
-    Dir.mktmpdir("ip-quality-cleanup-") do |directory|
-      assert leaf_session(directory, exit_code: 0).configuration_test
-      assert_empty Dir.glob(File.join(directory, "ip-quality-leaf-*"))
-
-      assert_raises(IpQuality::IsolatedMihomoSession::Error) do
-        leaf_session(directory, exit_code: 9).configuration_test
-      end
-      assert_empty Dir.glob(File.join(directory, "ip-quality-leaf-*"))
-    end
-  end
-
-  def test_next_runtime_scavenges_dead_owned_workspace_without_touching_live_owner
-    Dir.mktmpdir("ip-quality-stale-cleanup-") do |directory|
-      dead_pid = 2_147_483_647
-      dead_pid -= 1 while process_alive?(dead_pid)
-      stale_workspace = File.join(directory, "ip-quality-leaf-#{dead_pid}-abandoned")
-      live_workspace = File.join(directory, "ip-quality-leaf-#{Process.pid}-active")
-      [stale_workspace, live_workspace].each do |workspace|
-        Dir.mkdir(workspace, 0o700)
-        File.write(File.join(workspace, ".ipquality-owner-pid"), "#{File.basename(workspace).split('-')[3]}\n")
-        File.chmod(0o600, File.join(workspace, ".ipquality-owner-pid"))
+        assert_includes error.message, message, filename
+        code, stdout, stderr = run_route(["--profile", path, "--leaf", "TargetLeaf"])
+        assert_equal [IpQuality::RouteCommand::EX_NOINPUT, ""], [code, stdout], filename
+        assert_includes stderr, message, filename
       end
 
-      assert leaf_session(directory, exit_code: 0).configuration_test
-      refute Dir.exist?(stale_workspace)
-      assert Dir.exist?(live_workspace)
-    end
-  end
+      document = fixture_document
+      document["proxies"][1]["dialer-proxy"] = ""
+      profile = IpQuality::ClashLeafProfile.new(IpQuality::ClashLeafProfile::Source.new("fixture", "f.yaml", document))
+      error = assert_raises(IpQuality::ClashLeafProfile::Error) { profile.render("TargetLeaf", mixed_port: 7_890) }
+      assert_includes error.message, "dialer-proxy must name one concrete proxy"
 
-  def test_confirmed_exact_leaf_report_uses_only_the_isolated_loopback_proxy
-    Dir.mktmpdir("ip-quality-leaf-isolation-") do |directory|
-      profile_path = File.join(directory, "profile.yaml")
-      fake_mihomo = File.join(directory, "fake-mihomo")
-      fake_reporter = File.join(directory, "fake-reporter")
-      mihomo_pid_file = File.join(directory, "mihomo.pid")
-      reporter_pid_file = File.join(directory, "reporter.pid")
-      config_path_file = File.join(directory, "config-path.txt")
-      arguments_file = File.join(directory, "arguments.txt")
-      write_private_yaml(profile_path, fixture_document)
-      write_loopback_fake_mihomo(fake_mihomo)
-      File.write(fake_reporter, <<~'ZSH')
-        #!/bin/zsh
-        emulate -LR zsh
-        endpoint="${HTTP_PROXY-}"
-        [[ "$endpoint" == http://127.0.0.1:<1-65535> ]] || exit 71
-        [[ "$ALL_PROXY" == "$endpoint" && "$HTTPS_PROXY" == "$endpoint" ]] || exit 72
-        [[ "$all_proxy" == "$endpoint" && "$http_proxy" == "$endpoint" && "$https_proxy" == "$endpoint" ]] || exit 73
-        [[ "${HtTp_PrOxY+x}${No_PrOxY+x}${no_proxy+x}" == "" ]] || exit 74
-        [[ "$IPQUALITY_ISOLATED_EGRESS" == 1 ]] || exit 75
-        print -r -- $$ > "$IPQUALITY_TEST_REPORTER_PID_FILE"
-        print -r -- "$@" > "$IPQUALITY_TEST_ARGUMENTS_FILE"
-      ZSH
-      File.chmod(0o700, fake_reporter)
-
-      environment = {
-        "HTTP_PROXY" => "http://inherited.test.invalid:1",
-        "https_proxy" => "http://inherited.test.invalid:2",
-        "HtTp_PrOxY" => "http://inherited.test.invalid:3",
-        "No_PrOxY" => "inherited.test.invalid",
-        "no_proxy" => "inherited.test.invalid",
-        "IPQUALITY_TEST_TEMP_PARENT" => directory,
-        "IPQUALITY_TEST_PROFILE" => profile_path,
-        "IPQUALITY_TEST_MIHOMO" => fake_mihomo,
-        "IPQUALITY_TEST_REPORTER" => fake_reporter,
-        "IPQUALITY_TEST_MIHOMO_PID_FILE" => mihomo_pid_file,
-        "IPQUALITY_TEST_REPORTER_PID_FILE" => reporter_pid_file,
-        "IPQUALITY_TEST_MIHOMO_CONFIG_FILE" => config_path_file,
-        "IPQUALITY_TEST_ARGUMENTS_FILE" => arguments_file
-      }
-      begin
-        stdout, stderr, status = Open3.capture3(
-          environment, "/usr/bin/ruby", "-e", isolated_runner_program
-        )
-
-        assert status.success?, stderr
-        assert_empty stdout
-        assert_equal "--confirm-network-lookup --scope reputation -4\n", File.read(arguments_file)
-        assert File.file?(reporter_pid_file)
-        assert File.file?(mihomo_pid_file)
-        refute process_alive?(Integer(File.read(reporter_pid_file)))
-        refute process_alive?(Integer(File.read(mihomo_pid_file)))
-        assert_removed_private_workspace(directory, config_path_file)
-        assert_empty Dir.glob(File.join(directory, "ip-quality-leaf-*"), File::FNM_DOTMATCH)
-        assert_includes stderr, "Isolated Mihomo stopped"
-      ensure
-        stop_test_child_from_pid_file(reporter_pid_file)
-        stop_test_child_from_pid_file(mihomo_pid_file)
-      end
-    end
-  end
-
-  def test_sigterm_stops_reporter_and_mihomo_then_removes_private_workspace
-    Dir.mktmpdir("ip-quality-signal-cleanup-") do |directory|
-      profile_path = File.join(directory, "profile.yaml")
-      fake_mihomo = File.join(directory, "fake-mihomo")
-      fake_reporter = File.join(directory, "fake-reporter")
-      mihomo_pid_file = File.join(directory, "mihomo.pid")
-      reporter_pid_file = File.join(directory, "reporter.pid")
-      config_path_file = File.join(directory, "config-path.txt")
-      write_private_yaml(profile_path, fixture_document)
-
-      write_loopback_fake_mihomo(fake_mihomo)
-
-      File.write(fake_reporter, <<~'ZSH')
-        #!/bin/zsh
-        print -r -- $$ > "$IPQUALITY_TEST_REPORTER_PID_FILE"
-        while true; do
-          /bin/sleep 1
-        done
-      ZSH
-      File.chmod(0o700, fake_reporter)
-
-      environment = {
-        "IPQUALITY_TEST_PROFILE" => profile_path,
-        "IPQUALITY_TEST_MIHOMO" => fake_mihomo,
-        "IPQUALITY_TEST_REPORTER" => fake_reporter,
-        "IPQUALITY_TEST_MIHOMO_PID_FILE" => mihomo_pid_file,
-        "IPQUALITY_TEST_REPORTER_PID_FILE" => reporter_pid_file,
-        "IPQUALITY_TEST_MIHOMO_CONFIG_FILE" => config_path_file,
-        "IPQUALITY_TEST_TEMP_PARENT" => directory
-      }
-      runner_pid = Process.spawn(
-        environment,
-        "/usr/bin/ruby",
-        "-e",
-        isolated_runner_program,
-        out: File::NULL,
-        err: File::NULL
-      )
-
-      begin
-        Timeout.timeout(15) do
-          until File.file?(mihomo_pid_file) && File.file?(reporter_pid_file) &&
-                !Dir.glob(File.join(directory, "ip-quality-leaf-*"), File::FNM_DOTMATCH).empty?
-            sleep 0.05
-          end
-        end
-        Process.kill("TERM", runner_pid)
-        _waited_pid, status = Timeout.timeout(15, Timeout::Error, "runner did not exit within 15 seconds after TERM") do
-          Process.wait2(runner_pid)
-        end
-        runner_pid = nil
-
-        assert_equal 130, status.exitstatus
-        Timeout.timeout(5) do
-          until Dir.glob(File.join(directory, "ip-quality-leaf-*"), File::FNM_DOTMATCH).empty? &&
-                !process_alive?(Integer(File.read(mihomo_pid_file))) &&
-                !process_alive?(Integer(File.read(reporter_pid_file)))
-            sleep 0.05
-          end
-        end
-        assert_removed_private_workspace(directory, config_path_file)
-      ensure
-        if runner_pid && process_alive?(runner_pid)
-          Process.kill("KILL", runner_pid)
-          Process.waitpid(runner_pid)
-        end
-        stop_test_child_from_pid_file(reporter_pid_file)
-        stop_test_child_from_pid_file(mihomo_pid_file)
-      end
+      Dir.mkdir(File.join(directory, "profiles"), 0o700)
+      File.write(File.join(directory, "profiles.yaml"), "items: [\n", perm: 0o600)
+      code, _stdout, stderr = run_route(["--list-subscriptions"], app_root: directory)
+      assert_equal IpQuality::RouteCommand::EX_NOINPUT, code
+      assert_includes stderr, "Clash subscription registry is not safely parseable: Psych::SyntaxError"
     end
   end
 
@@ -567,169 +542,5 @@ class RouteRunnerTest < ReporterTestCase
       File.chmod(0o600, path)
       refute IpQuality::SafeSnapshot.same?(snapshot, IpQuality::SafeSnapshot.read(path))
     end
-  end
-
-  private
-
-  def fixture_document
-    {
-      "mixed-port" => 7_897,
-      "external-controller" => "127.0.0.1:9090",
-      "tun" => { "enable" => true },
-      "proxy-providers" => { "unused" => { "url" => "https://provider.test.invalid" } },
-      "proxies" => [
-        {
-          "name" => "TransportLeaf",
-          "type" => "socks5",
-          "server" => "transport.test.invalid",
-          "port" => 1_080
-        },
-        {
-          "name" => "TargetLeaf",
-          "type" => "ss",
-          "server" => "target.test.invalid",
-          "port" => 8_443,
-          "cipher" => "aes-128-gcm",
-          "password" => "fixture-secret-placeholder",
-          "dialer-proxy" => "TransportLeaf"
-        }
-      ],
-      "proxy-groups" => [
-        {
-          "name" => "FixtureGroup",
-          "type" => "select",
-          "proxies" => ["TargetLeaf"]
-        }
-      ],
-      "rules" => ["MATCH,FixtureGroup"]
-    }
-  end
-
-  # A real session whose fake Mihomo `-t` check exits with the given code.
-  def leaf_session(directory, exit_code:)
-    fake_mihomo = File.join(directory, "fake-mihomo")
-    File.write(fake_mihomo, "#!/bin/zsh\nexit #{exit_code}\n")
-    File.chmod(0o700, fake_mihomo)
-    profile = IpQuality::ClashLeafProfile.new(
-      IpQuality::ClashLeafProfile::Source.new("fixture", "fixture.yaml", fixture_document)
-    )
-    IpQuality::IsolatedMihomoSession.new(profile, "TargetLeaf", mihomo_path: fake_mihomo, temp_parent: directory)
-  end
-
-  def write_private_yaml(path, document)
-    File.write(path, YAML.dump(document))
-    File.chmod(0o600, path)
-  end
-
-  def isolated_runner_program
-    <<~RUBY
-      require "minitest/mock"
-      load #{RUNNER.inspect}
-      # TMPDIR alone cannot override the production preferred workspace.
-      # Keep the real session lifecycle, injecting only its existing temp_parent.
-      constructor = IpQuality::IsolatedMihomoSession.method(:new)
-      factory = lambda do |*arguments, **options|
-        constructor.call(*arguments, **options.merge(temp_parent: ENV.fetch("IPQUALITY_TEST_TEMP_PARENT")))
-      end
-      IpQuality::IsolatedMihomoSession.stub(:new, factory) do
-        command = IpQuality::RouteCommand.new(
-          reporter_path: ENV.fetch("IPQUALITY_TEST_REPORTER")
-        )
-        exit(command.run([
-          "--profile", ENV.fetch("IPQUALITY_TEST_PROFILE"),
-          "--leaf", "TargetLeaf",
-          "--mihomo", ENV.fetch("IPQUALITY_TEST_MIHOMO"),
-          "--confirm-network-lookup", "-4"
-        ]))
-      end
-    RUBY
-  end
-
-  def assert_removed_private_workspace(directory, config_path_file)
-    workspace = File.dirname(File.read(config_path_file).strip)
-    assert_equal File.realpath(directory), File.realpath(File.dirname(workspace))
-    refute File.exist?(workspace), "the workspace actually used by Mihomo must be removed"
-  end
-
-  def write_loopback_fake_mihomo(path)
-    File.write(path, <<~'ZSH')
-      #!/bin/zsh
-      emulate -LR zsh
-      typeset config=''
-      typeset test_only=0
-      while (( $# > 0 )); do
-        case "$1" in
-          -f) config="$2"; shift 2 ;;
-          -t) test_only=1; shift ;;
-          *) shift ;;
-        esac
-      done
-      print -r -- "$config" > "$IPQUALITY_TEST_MIHOMO_CONFIG_FILE"
-      (( test_only == 1 )) && exit 0
-      typeset port=''
-      while IFS= read -r line; do
-        [[ "$line" == 'mixed-port: '* ]] && port="${line#mixed-port: }"
-      done < "$config"
-      [[ "$port" == <1-65535> ]] || exit 64
-      exec /usr/bin/ruby -rsocket -e '
-        File.write(ENV.fetch("IPQUALITY_TEST_MIHOMO_PID_FILE"), Process.pid.to_s)
-        Signal.trap("TERM") { exit }
-        Signal.trap("HUP") { exit }
-        TCPServer.new("127.0.0.1", Integer(ARGV.fetch(0)))
-        sleep
-      ' "$port"
-    ZSH
-    File.chmod(0o700, path)
-  end
-
-  def write_clash_verge_fixture(directory)
-    profiles_directory = File.join(directory, "profiles")
-    Dir.mkdir(profiles_directory, 0o700)
-    write_private_yaml(File.join(profiles_directory, "remote.yaml"), fixture_document)
-    write_private_yaml(File.join(profiles_directory, "active-local.yaml"), { "proxies" => [] })
-    write_private_yaml(
-      File.join(directory, "profiles.yaml"),
-      {
-        "current" => "fixture-active-local",
-        "items" => [
-          {
-            "uid" => "fixture-active-local",
-            "name" => "Active Local",
-            "file" => "active-local.yaml",
-            "type" => "local"
-          },
-          {
-            "uid" => "fixture-remote",
-            "name" => "Fixture Remote",
-            "file" => "remote.yaml",
-            "type" => "remote",
-            "url" => "https://secret-subscription.test.invalid/token"
-          }
-        ]
-      }
-    )
-  end
-
-  def process_alive?(pid)
-    Process.kill(0, pid)
-    true
-  rescue Errno::ESRCH
-    false
-  end
-
-  def stop_test_child_from_pid_file(path)
-    return unless File.file?(path)
-
-    pid = Integer(File.read(path), 10)
-    return unless process_alive?(pid)
-
-    Process.kill("TERM", pid)
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
-    until !process_alive?(pid) || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-      sleep 0.05
-    end
-    Process.kill("KILL", pid) if process_alive?(pid)
-  rescue ArgumentError, Errno::ESRCH, Errno::EPERM
-    nil
   end
 end

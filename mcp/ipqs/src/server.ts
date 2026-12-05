@@ -22,9 +22,8 @@ import {
 import { probeHttpAuth } from "./http-auth.js";
 import { getTimeoutMs } from "./config.js";
 import { sanitizedError } from "./redaction.js";
-import { SERVER_INSTRUCTIONS as IPQS_SERVER_INSTRUCTIONS } from "./tool-policy.js";
+import { SERVER_INSTRUCTIONS } from "./tool-policy.js";
 
-const SERVER_INSTRUCTIONS = IPQS_SERVER_INSTRUCTIONS;
 const server = new McpServer({
   name: "codex-ipqs-mcp",
   version: "0.1.0",

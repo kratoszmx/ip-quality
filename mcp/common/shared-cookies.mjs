@@ -1,4 +1,5 @@
 import { request } from 'playwright-core';
+import { requestBinaryWithBrowserContext } from '@myutils/browser-session';
 import { readSharedChromeCookies, writeSharedChromeCookies } from '@myutils/web-text/shared-chrome';
 
 // Every account login of these MCPs lives in the shared Chrome profile (the text
@@ -18,6 +19,14 @@ export async function withSharedCookies(url, proxyServer, operation, dependencie
     if (changed.length) await writeCookies(changed);
     return result;
   } finally { await context.dispose(); }
+}
+
+// One bounded read (requestBinaryWithBrowserContext options; the caller sets
+// the redirect, size and status limits) of `options.url` with the shared
+// profile's cookies, in no page. `dependencies.readResponse` replaces the read.
+export function readWithSharedCookies(options, proxyServer, dependencies = {}) {
+  const read = dependencies.readResponse || requestBinaryWithBrowserContext;
+  return withSharedCookies(options.url, proxyServer, context => read({ request: context }, options), dependencies);
 }
 
 // The cookies of `host`'s domains that `after` added or changed against

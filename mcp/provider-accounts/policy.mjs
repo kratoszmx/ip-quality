@@ -1,4 +1,11 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Agent } from 'node:https';
 import { SYSTEM_PROXY_SERVER } from '@myutils/web-text/browser-options';
+
+// The reporter's private secrets: API keys at the top, account state under accounts/<provider>/.
+export const SECRETS = fileURLToPath(new URL('../../secrets', import.meta.url));
+export const secretPath = (...parts) => path.join(SECRETS, ...parts);
 
 const PROVIDERS = Object.freeze({
   ipapi: { origin: 'https://ipapi.is', signup: '/app/signup', login: '/app/', dashboard: '/app/home', security: null, port: 19503, passwordField: 'pass', signupButton: 'Create Free Account' },
@@ -22,6 +29,25 @@ export function accountNetworkOptions(environment = process.env) {
   return { proxyServer: value };
 }
 
+// Native HTTPS reads leave through accountNetworkOptions' proxy on an agent of
+// their own, destroyed afterwards. A refused proxy setting throws before `operation`.
+export async function withAccountAgent(operation) {
+  const proxy = accountNetworkOptions().proxyServer;
+  const agent = new Agent({ proxyEnv: proxy ? { https_proxy: proxy } : {} });
+  try { return await operation(agent); } finally { agent.destroy(); }
+}
+
+// The parsed body of an application/json response (Buffer or string), else undefined.
+export function jsonBody(contentType, body) {
+  if (!/^application\/json\b/i.test(contentType || '')) return undefined;
+  try { return JSON.parse(body.toString('utf8')); } catch { return undefined; }
+}
+
+// A free-API answer other than 200: rate limited, or its HTTP status.
+export function httpFailure(status) {
+  return { usable: false, status: status === 429 ? 'rate_limited' : `http_${status}` };
+}
+
 export function accountUrl(provider, surface) {
   const config = providerConfig(provider);
   if (!['signup', 'login', 'dashboard', 'security'].includes(surface)) throw new Error('Unknown account surface.');
@@ -33,7 +59,6 @@ export function assertAccountOrigin(provider, value) {
   const url = new URL(value);
   if (url.origin !== providerConfig(provider).origin || url.username || url.password) throw new Error('Untrusted account origin.');
 }
-
 
 export function accountPagePath(provider, value) {
   assertAccountOrigin(provider, value);
@@ -69,6 +94,7 @@ export function ipapiDashboardAccepted(value, expectedEmail) {
 export function validApiKey(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_.-]{8,256}$/.test(value);
 }
+export const API_KEY_POLICY = { minBytes: 8, maxBytes: 256, validate: validApiKey };
 
 export function ipapiKeyAccepted(status, value, ip) {
   return status === 200 && value?.ip === ip && value.error == null && value.error_code == null && value.docs == null &&

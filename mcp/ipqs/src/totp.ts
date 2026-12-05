@@ -1,20 +1,26 @@
 import path from "node:path";
 import { inspectTotpUri, generateFreshTotp } from "@myutils/totp";
-import { readPrivateSecretFile, writePrivateSecretFile, inspectPrivateSecretFile } from "@myutils/secret-file";
+import { fingerprintSecret, readPrivateSecretFile, writePrivateSecretFile, inspectPrivateSecretFile } from "@myutils/secret-file";
 import type { Page } from "playwright-core";
-import { IPQS_ORIGIN, REPO_ROOT } from "./config.js";
+import { IPQS_ORIGIN, REPO_ROOT, importCommon } from "./config.js";
 import { readIpqsCredentials } from "./credentials.js";
 
+const { reserveAttempt } = await importCommon("receipts.mjs");
 // IPQS currently provisions an 80-bit seed. This is provider-owned policy.
 const options = { allowLegacy80BitSecret: true };
 export const totpDirectory = path.join(REPO_ROOT, "secrets/accounts/ipqs");
+
+// The authenticator URI is IPQualityScore's for this account email.
+function ipqsTotpIdentity(uri: string, email: string) {
+  const parsed = new URL(uri);
+  return parsed.searchParams.get("issuer") === "IPQualityScore" && decodeURIComponent(parsed.pathname.slice(1)) === `IPQualityScore:${email}`;
+}
 
 export function ipqsSetup(qrSource: string, text: string, email: string) {
   const qr = new URL(qrSource);
   if (qr.origin !== "https://api.qrserver.com" || qr.username || qr.password || qr.pathname !== "/v1/create-qr-code/" || qr.searchParams.getAll("data").length !== 1) throw new Error("Unrecognized IPQS authenticator setup.");
   const uri = qr.searchParams.get("data") || "";
-  const parsed = new URL(uri);
-  if (parsed.searchParams.get("issuer") !== "IPQualityScore" || decodeURIComponent(parsed.pathname.slice(1)) !== `IPQualityScore:${email}`) throw new Error("IPQS authenticator identity mismatch.");
+  if (!ipqsTotpIdentity(uri, email)) throw new Error("IPQS authenticator identity mismatch.");
   inspectTotpUri(uri, options);
   const backupSection = text.split("Emergency Backup Code");
   const codes = backupSection.length === 2 ? [...backupSection[1].matchAll(/\b\d{8}\b/g)] : [];
@@ -34,11 +40,18 @@ export async function enrollIpqsTotp(page: Page) {
   const account = await readIpqsCredentials();
   const setup = ipqsSetup(current.qrSource, current.text, account.email);
   if ((await inspectPrivateSecretFile(path.join(totpDirectory, "enrollment-attempt.json"))).exists) throw new Error("IPQS enrollment was already attempted; inspect its result before repeating.");
-  const saved = await writePrivateSecretFile(path.join(totpDirectory, "totp-uri"), setup.uri);
-  const recovery = await writePrivateSecretFile(path.join(totpDirectory, "recovery-code"), setup.recoveryCode);
-  if (saved.conflict || recovery.conflict) throw new Error("Preserving different saved IPQS authenticator data.");
-  const receipt = await writePrivateSecretFile(path.join(totpDirectory, "enrollment-attempt.json"), JSON.stringify({ attemptedAt: new Date().toISOString() }));
-  if (!receipt.changed || receipt.conflict) throw new Error("IPQS enrollment is already reserved.");
+  // The seed and its backup code are saved as a pair: if either file already
+  // holds different (or unreadable) data, neither is written, so an enrollment
+  // that never ran cannot leave its half next to an earlier factor's data.
+  const files = [["totp-uri", setup.uri], ["recovery-code", setup.recoveryCode]] as const;
+  for (const [name, value] of files) {
+    const existing = await inspectPrivateSecretFile(path.join(totpDirectory, name));
+    if (existing.exists && existing.fingerprint !== fingerprintSecret(value.trim())) throw new Error("Preserving different saved IPQS authenticator data.");
+  }
+  for (const [name, value] of files) {
+    if ((await writePrivateSecretFile(path.join(totpDirectory, name), value)).conflict) throw new Error("Preserving different saved IPQS authenticator data.");
+  }
+  await reserveAttempt(path.join(totpDirectory, "enrollment-attempt.json"), "IPQS enrollment is already reserved.");
   const code = (await generateFreshTotp(setup.uri, options)).code;
   // The observed Settings.js submits exactly this form field to this endpoint.
   const result = await page.evaluate(async code => {
@@ -56,9 +69,8 @@ export async function enrollIpqsTotp(page: Page) {
 async function readIpqsTotpUri() {
   const uri = (await readPrivateSecretFile(path.join(totpDirectory, "totp-uri"), { maxBytes: 4096 })).secret;
   inspectTotpUri(uri, options);
-  const parsed = new URL(uri);
   const account = await readIpqsCredentials();
-  if (parsed.searchParams.get("issuer") !== "IPQualityScore" || decodeURIComponent(parsed.pathname.slice(1)) !== `IPQualityScore:${account.email}`) throw new Error("Saved IPQS authenticator identity mismatch.");
+  if (!ipqsTotpIdentity(uri, account.email)) throw new Error("Saved IPQS authenticator identity mismatch.");
   return uri;
 }
 

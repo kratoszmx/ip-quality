@@ -1,14 +1,12 @@
 import { isRecord } from '@myutils/value-shapes';
-import { fileURLToPath } from 'node:url';
-import { Agent } from 'node:https';
 import { request } from 'playwright-core';
 import { requestHttpRead } from '@myutils/http-read';
 import { inspectPrivateSecretFile, readPrivateSecretFile } from '@myutils/secret-file';
 import { readSharedChromeLocalStorage } from '@myutils/web-text/shared-chrome';
-import { accountNetworkOptions } from './policy.mjs';
+import { accountNetworkOptions, httpFailure, jsonBody, secretPath, withAccountAgent } from './policy.mjs';
 
-const keyPath = fileURLToPath(new URL('../../secrets/ipdata', import.meta.url));
-const accountPath = fileURLToPath(new URL('../../secrets/accounts/ipdata/credentials.json', import.meta.url));
+const keyPath = secretPath('ipdata');
+const accountPath = secretPath('accounts', 'ipdata', 'credentials.json');
 // The dashboard's Amplify session, in its own localStorage of the shared Chrome profile
 // (the Cognito app client of the public dashboard web app).
 const DASHBOARD = 'https://dashboard.ipdata.co';
@@ -18,7 +16,7 @@ const keyPolicy = { minBytes: 32, maxBytes: 128, validate: value => /^[a-f0-9]{3
 const factors = ['is_proxy', 'is_vpn', 'is_tor', 'is_datacenter', 'is_threat', 'is_known_abuser', 'is_known_attacker'];
 
 export function ipdataObservation(status, body) {
-  if (status !== 200) return { usable: false, status: status === 429 ? 'rate_limited' : `http_${status}` };
+  if (status !== 200) return httpFailure(status);
   if (!isRecord(body) || body.ip !== target || body.message != null || body.error != null ||
       typeof body.country_code !== 'string' || !/^[A-Z]{2}$/.test(body.country_code) || !isRecord(body.threat) ||
       !factors.every(name => body.threat[name] == null || typeof body.threat[name] === 'boolean') ||
@@ -38,20 +36,15 @@ export async function verifyIpdata(confirmation, dependencies = {}) {
   if (confirmation !== 'VERIFY_FREE_API') throw new Error('Confirm one free API lookup.');
   const key = await (dependencies.readSecret || readPrivateSecretFile)(keyPath, keyPolicy);
   if (!keyPolicy.validate(key.secret)) throw new Error('Invalid private key.');
-  const proxy = accountNetworkOptions().proxyServer;
-  const agent = new Agent({ proxyEnv: proxy ? { https_proxy: proxy } : {} });
-  try {
-    const response = await (dependencies.request || requestHttpRead)({
-      url: `https://api.ipdata.co/${target}?api-key=${key.secret}`, headers: { Accept: 'application/json' }, agent,
-      maxBytes: 262144, timeoutMs: 10000, maxRedirects: 0,
-    });
-    let body;
-    if (/^application\/json\b/i.test(response.contentType || '')) {
-      try { body = JSON.parse(response.body.toString('utf8')); } catch { /* invalid below */ }
-    }
-    return { provider: 'ipdata', backend: 'http', ...ipdataObservation(response.status, body) };
-  } catch { return { provider: 'ipdata', backend: 'http', usable: false, status: 'network_error' }; }
-  finally { agent.destroy(); }
+  return withAccountAgent(async agent => {
+    try {
+      const response = await (dependencies.request || requestHttpRead)({
+        url: `https://api.ipdata.co/${target}?api-key=${key.secret}`, headers: { Accept: 'application/json' }, agent,
+        maxBytes: 262144, timeoutMs: 10000, maxRedirects: 0,
+      });
+      return { provider: 'ipdata', backend: 'http', ...ipdataObservation(response.status, jsonBody(response.contentType, response.body)) };
+    } catch { return { provider: 'ipdata', backend: 'http', usable: false, status: 'network_error' }; }
+  });
 }
 
 export function ipdataAccountIdentity(status, body, expectedEmail, expectedKey) {

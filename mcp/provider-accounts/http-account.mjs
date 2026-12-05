@@ -1,9 +1,17 @@
-import { requestBinaryWithBrowserContext } from '@myutils/browser-session';
 import { parseActiveHtmlDocument } from '@myutils/web-text/http-text';
 import { DomUtils } from 'htmlparser2';
-import { providerConfig, accountNetworkOptions } from './policy.mjs';
+import { providerConfig, accountNetworkOptions, jsonBody } from './policy.mjs';
 import { cloudflareIdentity } from './cloudflare-policy.mjs';
-import { withSharedCookies } from '../common/shared-cookies.mjs';
+import { readWithSharedCookies } from '../common/shared-cookies.mjs';
+
+// The one bounded identity read (requestBinaryWithBrowserContext options):
+// Cloudflare's user API, else the provider's dashboard page. No redirect or retry.
+export function identityRequest(provider) {
+  const config = providerConfig(provider);
+  return { url: provider === 'cloudflare' ? `${config.origin}/api/v4/user` : `${config.origin}${config.dashboard}`,
+    headers: { 'Cache-Control': 'no-cache' }, timeoutMs: 15000, maxRedirects: 0,
+    maxResponseBytes: 524288, readBodyForStatuses: [200] };
+}
 
 export function httpAccountIdentity(provider, status, contentType, body, expectedEmail) {
   providerConfig(provider);
@@ -11,9 +19,7 @@ export function httpAccountIdentity(provider, status, contentType, body, expecte
     state: status === 429 ? 'rate_limited' : [301, 302, 303, 307, 308, 401].includes(status) ? 'login_required' : 'unconfirmed', httpStatus: status };
   if (status !== 200) return unavailable;
   if (provider === 'cloudflare') {
-    let value;
-    if (/^application\/json\b/i.test(contentType || '')) { try { value = JSON.parse(body); } catch { /* unconfirmed */ } }
-    const identity = cloudflareIdentity(status, value, expectedEmail);
+    const identity = cloudflareIdentity(status, jsonBody(contentType, body), expectedEmail);
     return { ...unavailable, ...identity, state: identity.authenticated ? 'authenticated' : 'login_required' };
   }
   if (!/^text\/html\b/i.test(contentType || '') || typeof expectedEmail !== 'string' || !expectedEmail) return unavailable;
@@ -48,17 +54,12 @@ export function httpAccountIdentity(provider, status, contentType, body, expecte
     ...(suspended ? { apiUsable: false, restriction: /\bbot_login\b/.test(text) ? 'bot_login' : 'account_suspended' } : {}) };
 }
 
-// One bounded GET with the shared Chrome profile's cookies for this provider;
-// cookies the site refreshes go back to that profile. No page, redirect or retry.
+// The identity read with the shared Chrome profile's cookies for this provider;
+// cookies the site refreshes go back to that profile. No page.
 export async function readHttpAccount(provider, expectedEmail, dependencies = {}) {
-  const config = providerConfig(provider);
-  const url = provider === 'cloudflare' ? `${config.origin}/api/v4/user` : `${config.origin}${config.dashboard}`;
-  const read = dependencies.readResponse || requestBinaryWithBrowserContext;
+  const request = identityRequest(provider);
   try {
-    const response = await withSharedCookies(url, accountNetworkOptions().proxyServer, context => read({ request: context }, {
-      url, headers: { 'Cache-Control': 'no-cache' }, timeoutMs: 15000, maxRedirects: 0,
-      maxResponseBytes: 524288, readBodyForStatuses: [200],
-    }), dependencies);
+    const response = await readWithSharedCookies(request, accountNetworkOptions().proxyServer, dependencies);
     return httpAccountIdentity(provider, response.status, response.contentType, response.body.toString('utf8'), expectedEmail);
   } catch (error) {
     // The shared Chrome could not give or keep the cookies: not a logout.

@@ -1,7 +1,7 @@
 import { requestBinaryWithBrowserContext } from '@myutils/browser-session';
-import { withSession, privateAccount } from './accounts.mjs';
+import { withSession, privateAccount, refusedPage } from './accounts.mjs';
 import { providerConfig, accountUrl, assertAccountOrigin } from './policy.mjs';
-import { httpAccountIdentity, readHttpAccount } from './http-account.mjs';
+import { httpAccountIdentity, identityRequest, readHttpAccount } from './http-account.mjs';
 import { prepareBrowserVerification } from '../common/verification.mjs';
 
 const loginForms = Object.freeze({
@@ -57,8 +57,8 @@ export async function loginAccount(provider, confirmation, dependencies = {}) {
   return (dependencies.withSession || withSession)(provider, async page => {
     const response = await page.goto(accountUrl(provider, 'login'), { waitUntil: 'domcontentloaded', timeout: 20000 });
     const verification = await prepareVerification(page, config.origin);
-    if (response?.status() >= 400 && (!verification.encountered || verification.pending))
-      return { provider, authenticated: false, state: verification.pending ? 'human_verification_required' : 'access_unavailable', httpStatus: response.status(), credentialsSubmitted: false, verification };
+    const refused = refusedPage(response, verification);
+    if (refused) return { provider, authenticated: false, ...refused, credentialsSubmitted: false, verification };
     await page.waitForFunction(() => document.querySelector('input[type="password"]') || /verify you are human|let us know you are human/i.test(document.body?.innerText || ''), undefined, { timeout: 10000, polling: 100 }).catch(() => {});
     assertAccountOrigin(provider, page.url());
     const before = await failureOnPage(page);
@@ -80,11 +80,7 @@ export async function loginAccount(provider, confirmation, dependencies = {}) {
       await page.waitForFunction(() => !document.querySelector('input[type="password"]') || /invalid|incorrect|verify you are human|captcha/i.test(document.body?.innerText || ''), undefined, { timeout: 8000, polling: 100 }).catch(() => {});
       await prepareVerification(page, config.origin);
       assertAccountOrigin(provider, page.url());
-      const probe = await requestBinaryWithBrowserContext(page.context(), {
-        url: provider === 'cloudflare' ? `${config.origin}/api/v4/user` : `${config.origin}${config.dashboard}`,
-        headers: { 'Cache-Control': 'no-cache' }, timeoutMs: 15000, maxRedirects: 0,
-        maxResponseBytes: 524288, readBodyForStatuses: [200],
-      });
+      const probe = await requestBinaryWithBrowserContext(page.context(), identityRequest(provider));
       const identity = httpAccountIdentity(provider, probe.status, probe.contentType, probe.body.toString('utf8'), account.email);
       // The login's cookies are the shared profile's own; the kept tab continues any remaining check.
       const failure = identity.authenticated ? null : await failureOnPage(page);

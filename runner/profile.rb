@@ -53,23 +53,20 @@ module IpQuality
         raise Error, "profile contains too many values" if count > MAX_COLLECTION_NODES
 
         case value
-        when Hash
+        when Hash, Array
           object_id = value.object_id
           raise Error, "recursive YAML aliases are not supported" if active[object_id]
 
           active[object_id] = true
-          value.each do |key, child|
-            raise Error, "profile mapping keys must be strings" unless key.is_a?(String)
+          if value.is_a?(Hash)
+            value.each do |key, child|
+              raise Error, "profile mapping keys must be strings" unless key.is_a?(String)
 
-            visit.call(child, depth + 1)
+              visit.call(child, depth + 1)
+            end
+          else
+            value.each { |child| visit.call(child, depth + 1) }
           end
-          active.delete(object_id)
-        when Array
-          object_id = value.object_id
-          raise Error, "recursive YAML aliases are not supported" if active[object_id]
-
-          active[object_id] = true
-          value.each { |child| visit.call(child, depth + 1) }
           active.delete(object_id)
         when String, Integer, Float, TrueClass, FalseClass, NilClass
           nil
@@ -137,9 +134,7 @@ module IpQuality
     private
 
     def normalize_named_entries(value, label, required: true)
-      if value.nil? && !required
-        return []
-      end
+      return [] if value.nil? && !required
       raise Error, "profile #{label} must be an array" unless value.is_a?(Array)
       raise Error, "profile #{label} is unexpectedly large" if value.length > 5_000
 

@@ -1,10 +1,8 @@
 import type { Locator, Page } from "playwright-core";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-import { IPQS_ORIGIN, ROOT, summarizeIpqsUrl } from "./config.js";
+import { IPQS_ORIGIN, importCommon, summarizeIpqsUrl } from "./config.js";
 import { redactText } from "@myutils/redaction";
-const { prepareBrowserVerification } = await import(pathToFileURL(path.join(ROOT, "../common/verification.mjs")).href);
+const { prepareBrowserVerification } = await importCommon("verification.mjs");
 
 const AUTHENTICATED_MARKERS = ["Dashboard", "API Keys", "Account Settings", "Logout", "Credits", "Usage"];
 const SECONDARY_VERIFICATION_TEXT = /(?:verification code|two[- ]factor|\b2fa\b|multi[- ]factor|passkey|security key)/i;

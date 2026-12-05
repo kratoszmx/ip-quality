@@ -75,9 +75,10 @@ Each suite maps to one area of the code; check it before adding coverage.
 | `test/query_route_test.rb` | IPQS/Cloudflare direct-IPv4 fallback end to end, plus the whole retry/no-retry matrix of `query_route_request` in one probe |
 | `test/report_test.rb` | `report/`: matrices, terminal cell widths, every query-status label in both languages, fallback labels, the TLS-retry note, JSON typing, full addresses and routed prefixes, report files |
 | `test/repository_test.rb` | Runtime-source bans, vendored references, file safety, AGPL provenance |
-| `test/route_runner_test.rb` | `bin/ip-quality-route` and `runner/`: menus, listings, option rules, plan disclosures (sources, TLS retries), one-target reporting, leaf rendering, Mihomo lifecycle, snapshots, printable text |
-| `mcp/ipqs/tests/` | IPQS API, HTTP auth (concealed logout links, lookalike attributes), dashboard text over an intercepted HTTP client with a synthetic shared profile and cookie write-back, TOTP independent of a completed CAPTCHA field, shared-Chrome tabs and release, secrets, default-windowless stdio contract |
-| `mcp/provider-accounts/tests/` | HTTP identity versus account status, with the shared profile's cookies and `browser_unavailable` when its Chrome cannot start; login/terms/challenge outcomes, including a resolved initial 403 reaching form validation; ipapi session reuse and normal expired-session login; signup/TOTP; public-provider probes; ipdata identity from the dashboard's shared-profile token, expired tokens and risk projection; shared-Chrome tabs (own reads, kept flows per provider, release) in `browser-read.test.mjs`; the cookie diff and write-back of `mcp/common/shared-cookies.mjs` (`shared-cookies.test.mjs`); shared checkbox verification (`verification.test.mjs`); DB-IP page reads from a sanitized fixture and injected reader (`dbip-page.test.mjs`); stdio contract |
+| `test/route_runner_test.rb` | `bin/ip-quality-route` in-process (serial): menus and listings, option and usage errors, plan disclosures (sources, IPQS DNS policy, TLS retries), forwarded reporter arguments and exit status, exit codes for usage/input/session/unexpected failures, leaf rendering and profile/registry parsing, workspace location, snapshots, printable text |
+| `test/runner_lifecycle_test.rb` | `runner/` sessions and process groups (parallel): workspace removal on success and failure, stale-workspace scavenging rules, the isolated loopback proxy in a confirmed exact-leaf report, SIGTERM shutdown, bounded port attempts when Mihomo never listens, group TERM then KILL |
+| `mcp/ipqs/tests/` | IPQS API, HTTP auth (concealed logout links, lookalike attributes), rendered-page classification and the one-submit saved login on a synthetic page (`tests/support/fake-page.ts`, whose callbacks also run serialized in a fresh realm to prove they are self-contained), dashboard text over an intercepted HTTP client with a synthetic shared profile and cookie write-back, TOTP independent of a completed CAPTCHA field, shared-Chrome tabs and release, secrets, default-windowless stdio contract |
+| `mcp/provider-accounts/tests/` | `tests/support/offline-runtime.mjs` swaps the shared Chrome modules for synthetic ones, redirects `secrets/` to a temporary directory (any other secret path throws), records loopback leases and answers `http-read` requests; `tests/support/synthetic-page.mjs` is an htmlparser2 page that records every action. On them: account open/read/signup/key import, Cloudflare token preparation, creation and API proof, TOTP enrollment and recovery codes, each with its stop cases and one-submit receipts. Also HTTP identity versus account status, with the shared profile's cookies and `browser_unavailable` when its Chrome cannot start; login/terms/challenge outcomes, including a resolved initial 403 reaching form validation; ipapi session reuse and normal expired-session login; signup/TOTP; public-provider probes; ipdata identity from the dashboard's shared-profile token, expired tokens and risk projection; shared-Chrome tabs (own reads, kept flows per provider, release) in `browser-read.test.mjs`; the cookie diff and write-back of `mcp/common/shared-cookies.mjs` (`shared-cookies.test.mjs`); shared checkbox verification (`verification.test.mjs`); DB-IP page reads from a sanitized fixture and injected reader (`dbip-page.test.mjs`); stdio contract |
 
 The MCP suites resolve the shared Chrome modules (`@myutils/web-text/shared-chrome`,
 `/dedicated-chrome`) to synthetic ones and intercept HTTP; no real profile,
@@ -93,13 +94,47 @@ All reporter suites inherit `test/support/reporter_test_case.rb`:
 | `run_route(args, stdin:, **options)` | Run the route command in-process; the Clash cache defaults to an absent directory |
 | `fixture_path`, `fixture_json`, `provider_library`, `write_ipqs_key`, `with_environment`, `NO_PROXY_ENV` | Fixture paths, provider sources, a workspace IPQS key, temporary `ENV` overrides and a proxy-free environment |
 
-Suites that neither change `ENV` nor send signals call `parallelize_me!` and run
-concurrently after the serial `route_runner_test.rb`. The base class sizes
-Minitest's pool to one thread per core (system Ruby's Minitest 5.11 otherwise
-uses two); set `N` to override. `ENV` and signal handlers are process-wide, so a
-suite that uses `with_environment` or sends signals runs serially, as
-`route_runner_test.rb` does; run in parallel, one test's environment leaks into
-another's reporter process.
+`test/support/runner_fixtures.rb` (`include RunnerFixtures`) holds what both
+runner suites share: the fixture Clash profile and Verge cache, a real
+`IsolatedMihomoSession` on an injected temporary parent (`leaf_session`), fake
+loopback Mihomo programs, private YAML writers and child-process checks. A
+support module reaches base-class constants as `ReporterTestCase::RUNNER`,
+because Ruby resolves a module's constants where the module is written.
+
+Suites that neither change `ENV` nor install signal handlers call
+`parallelize_me!` and run concurrently. Minitest runs every serial suite first,
+on the main thread, so serial time adds directly to the wall time while
+parallel suites overlap. `ENV` and signal handlers are process-wide:
+`route_runner_test.rb` stays serial because the route command installs HUP and
+TERM handlers in the test process and some cases change `ENV`; run in parallel,
+one test's environment leaks into another's reporter process. Cases that only
+spawn and signal their own children belong in a parallel suite, which is why
+the Mihomo and process-group cases live in `runner_lifecycle_test.rb`; moving
+them there cut the serial suite from about 2.5 s to about 1 s. The base class
+sizes Minitest's pool to one thread per core (system Ruby's Minitest 5.11
+otherwise uses two); set `N` to override.
+
+## Find untested branches
+
+Coverage runs are for finding gaps, not part of the suite. In-process Ruby
+code is measured; anything a test runs as a child process (`run_script`, the
+reporter under the route command, a subprocess runner program, Mihomo) is not.
+
+```text
+/usr/bin/ruby -rcoverage -e 'Coverage.start(lines: true); require "minitest"; Minitest.after_run { Coverage.result.each { |path, data| next unless path.include?("/runner/") || path.end_with?("bin/ip-quality-route"); missed = data[:lines].each_index.select { |i| data[:lines][i] == 0 }.map(&:succ); puts "#{File.basename(path)}: #{missed.size} missed #{missed.join(",")}" } }; %w[route_runner_test runner_lifecycle_test].each { |name| require File.expand_path("test/#{name}") }'
+```
+
+Add `branches: true` to `Coverage.start` and read `data[:branches]` for branch
+detail. For the MCPs, Node's built-in coverage works with an include filter
+(exclude globs did not keep the sibling myutils packages out):
+
+```text
+cd mcp/provider-accounts && node --test --experimental-test-coverage --test-coverage-include='**/mcp/provider-accounts/*.mjs' --test-coverage-include='**/mcp/common/*.mjs' tests/*.test.mjs
+cd mcp/ipqs && ../node_modules/.bin/tsx --test --experimental-test-coverage --enable-source-maps --test-coverage-include='**/mcp/ipqs/src/*' tests/*.test.ts
+```
+
+`server.ts` and `server.mjs` run only inside the stdio subprocess tests, so they
+show as uncovered there.
 
 ## Writing tests that last
 
@@ -136,9 +171,18 @@ another's reporter process.
   `\0`, `\e`). Some editing tools write the decoded character instead, which
   still passes but hides the case; check `git diff` for raw bytes.
 - Lifecycle tests inject `temp_parent` into the real `IsolatedMihomoSession`
-  (setting `TMPDIR` cannot redirect the production workspace) and stop their
-  own fixture children in `ensure`. Keep success, failure, signal and
+  and stop their own fixture children in `ensure`. The production parent
+  prefers `~/tmp/work/infrastructure/network`, so `TMPDIR` alone does not
+  redirect it; the one test of that choice sets both `HOME` and `TMPDIR` in the
+  serial suite. Keep success, failure, signal, never-listening and
   abandoned-workspace cases.
+- A fake Mihomo is a small zsh script: exit 0 for `-t`, otherwise listen (or
+  exit, or log its arguments) as the case needs. Recording each start in a file
+  shows how many attempts ran; a fake that exits at once makes the bounded
+  retry finish in milliseconds instead of waiting for the start timeout.
+- Timing assertions check the side that cannot flake: a graceful stop finishes
+  well inside its timeout, and a stop of a process that ignores TERM takes at
+  least the timeout before KILL.
 - Source-text checks in `repository_test.rb` cover provenance and the runtime
   constructs the project leaves out (Bash-only syntax, `eval`, piping curl into
   a shell, package installers, the upstream telemetry/upload hosts, cookie

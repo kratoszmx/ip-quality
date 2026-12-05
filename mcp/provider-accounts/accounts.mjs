@@ -1,30 +1,23 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { Agent } from 'node:https';
-import { chromium } from 'playwright-core';
 import { withLoopbackOperationLease } from '@myutils/browser-session';
-import { releaseDedicatedChromePages, withDedicatedChrome } from '@myutils/web-text/dedicated-chrome';
-import { sharedChromeRuntime } from '@myutils/web-text/shared-chrome';
+import { releaseDedicatedChromePages } from '@myutils/web-text/dedicated-chrome';
 import { inspectPrivateSecretFile, readPrivateSecretFile, writePrivateSecretFile } from '@myutils/secret-file';
 import { requestHttpRead } from '@myutils/http-read';
 import { redactText } from '@myutils/redaction';
-import { providerConfig, accountUrl, accountPagePath, accountNetworkOptions, assertAccountOrigin, classifyAccountPage, ipapiDashboardAccepted, validApiKey, ipapiKeyAccepted } from './policy.mjs';
+import { API_KEY_POLICY, providerConfig, accountUrl, accountPagePath, assertAccountOrigin, classifyAccountPage, ipapiDashboardAccepted, validApiKey, ipapiKeyAccepted, secretPath, withAccountAgent } from './policy.mjs';
 import { submitReviewedSignup } from './signup.mjs';
 import { readHttpAccount } from './http-account.mjs';
 import { prepareBrowserVerification } from '../common/verification.mjs';
+import { withSharedChromeTab } from '../common/shared-chrome.mjs';
+import { reserveAttempt } from '../common/receipts.mjs';
 
-export const ROOT = path.dirname(fileURLToPath(import.meta.url));
-export const SECRETS = path.resolve(ROOT, '../../secrets');
-const secret = (provider, name) => path.join(SECRETS, 'accounts', providerConfig(provider) && provider, name);
-const keyFile = provider => path.join(SECRETS, provider === 'ipapi' ? 'ipapi' : 'cloudflare_token');
-const keyPolicy = { minBytes: 8, maxBytes: 256, validate: validApiKey };
+const secret = (provider, name) => secretPath('accounts', providerConfig(provider) && provider, name);
+const keyFile = provider => secretPath(provider === 'ipapi' ? 'ipapi' : 'cloudflare_token');
 let keptProvider = null;
 
-// Every account login lives in the shared Chrome profile (the text browser's
-// saved profile); pages are tabs of the one dedicated Chrome on it. A call that
-// opens a page keeps its hidden tab for the next step of the flow (`retain`),
-// `current` continues on that tab, `own` reads in a tab of its own. `foreground`
+// A shared Chrome tab for one provider's account flow. A call that opens a page
+// keeps its hidden tab for the flow's next step (`retain`), `current` continues
+// on that provider's kept tab, `own` reads in a tab of its own. `foreground`
 // opens a window of the same Chrome for the owner.
 export async function withSession(provider, operation, { foreground = false, page = 'retain' } = {}) {
   const config = providerConfig(provider);
@@ -32,12 +25,17 @@ export async function withSession(provider, operation, { foreground = false, pag
     if (page === 'current' && keptProvider !== provider) throw new Error('Open the provider page first.');
     const keeps = page === 'retain' && !foreground;
     if (keeps) keptProvider = null;
-    const result = await withDedicatedChrome(sharedChromeRuntime({ chromium }),
-      { locale: 'en-US', window: foreground ? 'shown' : 'hidden', deadline: Date.now() + 60_000, page },
-      (_session, tab) => operation(tab));
+    const result = await withSharedChromeTab({ visible: foreground, page }, operation);
     if (keeps) keptProvider = provider;
     return result;
   });
+}
+
+// A provider page answered 4xx/5xx and no verification explains it, or one is
+// still pending: its state and status, else null.
+export function refusedPage(response, verification) {
+  if (!(response?.status() >= 400) || (verification.encountered && !verification.pending)) return null;
+  return { state: verification.pending ? 'human_verification_required' : 'access_unavailable', httpStatus: response.status() };
 }
 
 export async function closeAccountBrowsers() {
@@ -86,7 +84,7 @@ export async function accountStatus(provider) {
   providerConfig(provider);
   const [account, key, attempt] = await Promise.all([
     inspectPrivateSecretFile(secret(provider, 'credentials.json')),
-    inspectPrivateSecretFile(keyFile(provider), keyPolicy),
+    inspectPrivateSecretFile(keyFile(provider), API_KEY_POLICY),
     inspectPrivateSecretFile(secret(provider, 'registration-attempt.json')),
   ]);
   return { provider, savedAccount: account.usable, apiKeyConfigured: key.usable, registrationAttempted: attempt.exists, liveAuthenticationChecked: false };
@@ -97,8 +95,8 @@ export async function openAccount(provider, surface, visible = false) {
   return withSession(provider, async page => {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
     const verification = await prepareBrowserVerification(page, providerConfig(provider).origin);
-    if (response && response.status() >= 400 && (!verification.encountered || verification.pending))
-      return { provider, state: verification.pending ? 'human_verification_required' : 'access_unavailable', httpStatus: response.status(), verification };
+    const refused = refusedPage(response, verification);
+    if (refused) return { provider, ...refused, verification };
     await page.locator('body').waitFor({ timeout: 10_000 });
     if (provider === 'cloudflare') await page.waitForFunction(() =>
       !!document.querySelector('input[type="password"],a[href*="logout"]') ||
@@ -134,15 +132,13 @@ export async function createFreeAccount(provider, country, confirmation) {
     if (provider === 'ipapi' && !current.text.includes('1,000 free daily API requests')) throw new Error('Free offer could not be verified.');
     let account = await privateAccount(provider).catch(() => null);
     if (!account) {
-      const identity = await readPrivateSecretFile(path.join(SECRETS, 'accounts', 'registration-email'), { minBytes: 3, maxBytes: 320, validate: value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) });
+      const identity = await readPrivateSecretFile(secretPath('accounts', 'registration-email'), { minBytes: 3, maxBytes: 320, validate: value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) });
       account = { email: identity.secret, password: 'Aa1!' + randomBytes(30).toString('base64url') };
       const saved = await writePrivateSecretFile(secret(provider, 'credentials.json'), JSON.stringify(account));
       if (saved.conflict) throw new Error('Account file changed concurrently.');
     }
-    await submitReviewedSignup(page, provider, account, country, async () => {
-      const saved = await writePrivateSecretFile(secret(provider, 'registration-attempt.json'), JSON.stringify({ attemptedAt: new Date().toISOString(), freeOnly: true }));
-      if (saved.conflict || !saved.changed) throw new Error('Registration attempt already reserved.');
-    });
+    await submitReviewedSignup(page, provider, account, country, () =>
+      reserveAttempt(secret(provider, 'registration-attempt.json'), 'Registration attempt already reserved.', { freeOnly: true }));
     return snapshot(provider, page, true);
   }, { page: 'current' });
 }
@@ -159,15 +155,11 @@ export async function importIpapiKey(confirmation) {
     if (keys.length !== 1) throw new Error('Expected one visible labelled API key.');
     const url = new URL('https://api.ipapi.is/');
     url.searchParams.set('q', '1.1.1.1'); url.searchParams.set('key', keys[0]);
-    const proxy = accountNetworkOptions().proxyServer;
-    const agent = new Agent({ proxyEnv: proxy ? { https_proxy: proxy } : {} });
-    try {
-      const response = await requestHttpRead({ url: url.href, agent, maxBytes: 131072, timeoutMs: 15_000, maxRedirects: 0 });
-      let body; try { body = JSON.parse(response.body.toString('utf8')); } catch { throw new Error('API returned invalid JSON.'); }
-      if (!ipapiKeyAccepted(response.status, body, '1.1.1.1')) return { provider: 'ipapi', imported: false, state: 'key_unverified', httpStatus: response.status };
-      const written = await writePrivateSecretFile(keyFile('ipapi'), keys[0], keyPolicy);
-      if (written.conflict) throw new Error('A different local API key already exists.');
-      return { provider: 'ipapi', imported: true, fullApiVerified: true, lookupsUsed: 1 };
-    } finally { agent.destroy(); }
+    const response = await withAccountAgent(agent => requestHttpRead({ url: url.href, agent, maxBytes: 131072, timeoutMs: 15_000, maxRedirects: 0 }));
+    let body; try { body = JSON.parse(response.body.toString('utf8')); } catch { throw new Error('API returned invalid JSON.'); }
+    if (!ipapiKeyAccepted(response.status, body, '1.1.1.1')) return { provider: 'ipapi', imported: false, state: 'key_unverified', httpStatus: response.status };
+    const written = await writePrivateSecretFile(keyFile('ipapi'), keys[0], API_KEY_POLICY);
+    if (written.conflict) throw new Error('A different local API key already exists.');
+    return { provider: 'ipapi', imported: true, fullApiVerified: true, lookupsUsed: 1 };
   }, { page: 'current' });
 }

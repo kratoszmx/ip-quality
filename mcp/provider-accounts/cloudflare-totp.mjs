@@ -1,9 +1,10 @@
 import { generateFreshTotp, inspectTotpUri, isTotpUri } from '@myutils/totp';
 import { inspectPrivateSecretFile, readPrivateSecretFile, writePrivateSecretFile } from '@myutils/secret-file';
 import { withSession, privateAccount } from './accounts.mjs';
-import { assertAccountOrigin } from './policy.mjs';
+import { API_KEY_POLICY, assertAccountOrigin } from './policy.mjs';
 import { usableBeforeMfa } from './cloudflare-policy.mjs';
-import { identityOnPage, statePath, keyPath, accountPath, keyPolicy, accountPolicy } from './cloudflare.mjs';
+import { identityOnPage, statePath, keyPath, accountPath, accountPolicy } from './cloudflare.mjs';
+import { reserveAttempt } from '../common/receipts.mjs';
 
 const SETUP_PATH = '/profile/access-management/authentication/setup';
 const SECURITY_URL = 'https://dash.cloudflare.com/profile/access-management/authentication/two-factor';
@@ -34,7 +35,7 @@ export async function submitCloudflareTotpForm(page, account, uri, reserveAttemp
 
 export async function enableCloudflareTotp(confirmation) {
   if (confirmation !== 'ENABLE_TOTP') throw new Error('Explicit 2FA setup confirmation required.');
-  const key = await readPrivateSecretFile(keyPath, keyPolicy);
+  const key = await readPrivateSecretFile(keyPath, API_KEY_POLICY);
   const accountId = (await readPrivateSecretFile(accountPath, accountPolicy)).secret;
   const proof = JSON.parse((await readPrivateSecretFile(statePath('availability.json'))).secret);
   if (!usableBeforeMfa(proof, key.fingerprint, accountId)) throw new Error('Verify useful free API access before 2FA.');
@@ -59,10 +60,8 @@ export async function enableCloudflareTotp(confirmation) {
     const uri = cloudflareTotpUri(await page.locator('body').innerText(), account.email);
     const saved = await writePrivateSecretFile(statePath('totp-uri'), uri, { maxBytes: 4096, validate: isTotpUri });
     if (saved.conflict) throw new Error('A different local authenticator seed exists.');
-    await submitCloudflareTotpForm(page, account, uri, async () => {
-      const reserved = await writePrivateSecretFile(statePath('totp-enrollment-attempt.json'), JSON.stringify({ attemptedAt: new Date().toISOString(), apiVerifiedAt: proof.checkedAt }));
-      if (reserved.conflict || !reserved.changed) throw new Error('TOTP enrollment was already attempted.');
-    });
+    await submitCloudflareTotpForm(page, account, uri, () =>
+      reserveAttempt(statePath('totp-enrollment-attempt.json'), 'TOTP enrollment was already attempted.', { apiVerifiedAt: proof.checkedAt }));
     const after = await identityOnPage(page);
     return { provider: 'cloudflare', enabled: after.authenticated && after.twoFactorEnabled && after.totpConfigured,
       seedSaved: true, recoverySaved: (await inspectPrivateSecretFile(statePath('recovery-codes.json'))).usable,
@@ -92,8 +91,7 @@ export async function saveCloudflareRecoveryCodes(confirmation) {
     if (await password.count() === 1) {
       const form = page.locator('form').filter({ has: password });
       if (await form.count() !== 1 || await form.getAttribute('action') || await form.getAttribute('method') || await form.locator('input').count() !== 1) throw new Error('Recovery form changed.');
-      const receipt = await writePrivateSecretFile(statePath('recovery-view-attempt.json'), JSON.stringify({ attemptedAt: new Date().toISOString() }));
-      if (receipt.conflict || !receipt.changed) throw new Error('Inspect the previous recovery request before repeating it.');
+      await reserveAttempt(statePath('recovery-view-attempt.json'), 'Inspect the previous recovery request before repeating it.');
       await password.fill((await privateAccount('cloudflare')).password);
       await form.getByRole('button', { name: 'Next', exact: true }).click({ timeout: 5000 });
     }

@@ -11,13 +11,6 @@ export type LookupKind = "ip" | "email" | "phone" | "url";
 export type ApiParameterScalar = string | number | boolean;
 export type ApiParameterValue = ApiParameterScalar | ApiParameterScalar[];
 
-const PRIMARY_PARAMETER: Record<LookupKind, string> = {
-  ip: "ip",
-  email: "email",
-  phone: "phone",
-  url: "url",
-};
-
 export const IPQS_API_MAX_BODY_BYTES = 1_048_576;
 const PARAMETER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_\[\]-]{0,63}$/;
 const RESERVED_PARAMETER_NAMES = new Set(["key", "api_key", "api-key", "ipqs-key"]);
@@ -68,15 +61,15 @@ export function buildLookupUrl(
   lookup: string,
   parameters: Record<string, ApiParameterValue> = {},
 ) {
+  // Each endpoint takes its lookup in the parameter of its own name.
   const url = new URL(`${IPQS_API_BASE}/${kind}`);
-  const primary = PRIMARY_PARAMETER[kind];
-  url.searchParams.set(primary, normalizeLookup(kind, lookup));
+  url.searchParams.set(kind, normalizeLookup(kind, lookup));
   const entries = Object.entries(parameters);
   if (entries.length > 20) throw new Error("IPQS API calls accept at most 20 optional parameters.");
   for (const [name, raw] of entries) {
     if (!PARAMETER_NAME_PATTERN.test(name)
       || RESERVED_PARAMETER_NAMES.has(name.toLocaleLowerCase("en-US"))
-      || name === primary) {
+      || name === kind) {
       throw new Error("IPQS API parameter name is invalid or reserved.");
     }
     const values = Array.isArray(raw) ? raw : [raw];

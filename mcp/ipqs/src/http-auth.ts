@@ -1,11 +1,9 @@
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { requestBinaryWithBrowserContext } from "@myutils/browser-session";
+import type { requestBinaryWithBrowserContext } from "@myutils/browser-session";
 import { parseActiveHtmlDocument } from "@myutils/web-text/http-text";
 import { DomUtils, parseDocument } from "htmlparser2";
-import { ROOT, dashboardUrl, getProxyServer, type DashboardPageName } from "./config.js";
+import { dashboardUrl, getProxyServer, importCommon, type DashboardPageName } from "./config.js";
 
-const { withSharedCookies } = await import(pathToFileURL(path.join(ROOT, "../common/shared-cookies.mjs")).href);
+const { readWithSharedCookies } = await importCommon("shared-cookies.mjs");
 
 // The Svelte dashboard has no logout link in its HTML. A signed-in page instead
 // boots from an executable inline script assigning globalThis.staticUser, a
@@ -54,11 +52,8 @@ export function httpAuthStatus(status: number, contentType: string, body: string
 // One allowlisted GET with the shared Chrome profile's IPQS cookies; cookies the
 // response refreshes go back to that profile. No page, redirect, retry or credential submission.
 export async function readDashboardHtml(pageName: DashboardPageName): Promise<Awaited<ReturnType<typeof requestBinaryWithBrowserContext>>> {
-  const url = dashboardUrl(pageName);
-  return withSharedCookies(url, getProxyServer(), (context: unknown) => requestBinaryWithBrowserContext({ request: context }, {
-    url, headers: { "Accept": "text/html", "Cache-Control": "no-store" }, timeoutMs: 15000,
-    maxRedirects: 0, maxResponseBytes: 1_048_576, readBodyForStatuses: [200],
-  }));
+  return readWithSharedCookies({ url: dashboardUrl(pageName), headers: { "Accept": "text/html", "Cache-Control": "no-store" },
+    timeoutMs: 15000, maxRedirects: 0, maxResponseBytes: 1_048_576, readBodyForStatuses: [200] }, getProxyServer());
 }
 
 export async function probeHttpAuth() {
