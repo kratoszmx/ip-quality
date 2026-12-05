@@ -73,7 +73,9 @@ automatically.
 
 ## Directory map
 
-- `src/server.ts`: MCP stdio entrypoint and tool schemas.
+- `src/server.ts`: MCP stdio entrypoint, tool schemas and `SERVER_INSTRUCTIONS`,
+  which `@myutils/mcp-server` copies into every tool description (myutils'
+  registry check reads the constant here).
 - `src/browser.ts`: shared-Chrome tabs, the one-at-a-time browser queue,
   authentication evidence, redacted dashboard reads, API-key import and
   two-stage setting changes.
@@ -102,8 +104,6 @@ automatically.
   blocked-sensitive-field and API-key candidate policy.
 - `src/redaction.ts`: IPQS bounds and error wording on top of
   `@myutils/redaction`, which owns the redaction rules.
-- `src/tool-policy.ts`: server instructions copied into every tool description
-  through `@myutils/mcp-server`.
 - `scripts/login.ts`: interactive login in a window of the shared Chrome and
   current-session verification.
 - `scripts/login-saved.ts`: the saved-credential login from a terminal.
