@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { resolveChromePath } from "@myutils/browser-session";
 import { chromium } from "playwright-core";
 
 import { collectApiKeyCandidates } from "../src/browser.js";
 
 // Rendered-control coverage complements the browserless dashboard-text suite.
 // No requests can leave this synthetic profile.
-const browser = await chromium.launch({ executablePath: await resolveChromePath(), headless: true });
+const browser = await chromium.launch({ headless: true, chromiumSandbox: true });
 try {
   const context = await browser.newContext({ serviceWorkers: "block" });
   let requests = 0;
